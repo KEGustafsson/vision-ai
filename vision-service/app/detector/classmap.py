@@ -16,9 +16,16 @@ Exactly ONE detection model is active at a time (selected via
     vessel, warship. Trained on-box from the Roboflow dataset; see
     training/train_marine_surveillance.py. NO person class (no man-overboard).
 
+  ``"archipelago"`` — **COCO + ABOships-PLUS YOLO11n** (5 classes)
+    0=person, 1=boat, 2=sailboat, 3=ship, 4=buoy. Fine-tuned from the COCO
+    YOLO11n on COCO person/boat images merged with ABOships-PLUS (Finnish
+    archipelago, CC BY 4.0); see training/train_archipelago.py. Keeps the
+    person class, so man-overboard detection works as with ``"coco"``.
+
 Each non-COCO model's raw class ids are remapped to a private synthetic-id band
-(forward-watch → 81–86, marine-surveillance → 87–93) so the ``coco_class`` field
-on the wire stays unambiguous regardless of which model produced the detection.
+(forward-watch → 81–86, marine-surveillance → 87–93, archipelago → 94–98) so the
+``coco_class`` field on the wire stays unambiguous regardless of which model
+produced the detection.
 """
 
 from __future__ import annotations
@@ -28,12 +35,14 @@ from typing import Optional, Tuple
 MODEL_COCO = "coco"
 MODEL_FORWARD_WATCH = "forward-watch"
 MODEL_MARINE_SURVEILLANCE = "marine-surveillance"
+MODEL_ARCHIPELAGO = "archipelago"
 
 # Model name -> nvinfer config file (relative to the deepstream/ directory).
 MODEL_PGIE_CONFIG = {
     MODEL_COCO: "pgie_yolo11n.txt",
     MODEL_FORWARD_WATCH: "pgie_forward_watch.txt",
     MODEL_MARINE_SURVEILLANCE: "pgie_marine_surveillance.txt",
+    MODEL_ARCHIPELAGO: "pgie_archipelago.txt",
 }
 
 # Minimal COCO id -> name table for the classes we care to surface.
@@ -87,10 +96,28 @@ _MS_LABEL = {
 # marine-surveillance raw class id → synthetic id (87–93, after forward-watch).
 _MS_CLS_REMAP = {i: 87 + i for i in range(7)}
 
+# archipelago raw class id → canonical label. The order is the training
+# dataset's (training/archipelago_data.py CLASS_NAMES, asserted at export), and
+# the labels are ones the rest of the system already knows: "person" drives the
+# man-overboard rule, "boat"/"sailboat"/"ship" are vessels to the SignalK
+# plugin's AIS fusion and dark-target logic, and "buoy" covers ABOships'
+# stationary objects (seamarks and other floaters).
+_AP_LABEL = {
+    0: "person",
+    1: "boat",
+    2: "sailboat",
+    3: "ship",
+    4: "buoy",
+}
+
+# archipelago raw class id → synthetic id (94–98, after marine-surveillance).
+_AP_CLS_REMAP = {i: 94 + i for i in range(5)}
+
 # Registry of non-COCO models: name -> (raw-id→label, raw-id→synthetic-id).
 _MODEL_TABLES = {
     MODEL_FORWARD_WATCH: (_FW_LABEL, _FW_CLS_REMAP),
     MODEL_MARINE_SURVEILLANCE: (_MS_LABEL, _MS_CLS_REMAP),
+    MODEL_ARCHIPELAGO: (_AP_LABEL, _AP_CLS_REMAP),
 }
 
 # Canonical labels each model can produce — derived from the label tables above.

@@ -1,0 +1,193 @@
+# The archipelago model: COCO + ABOships-PLUS
+
+`detector.model: archipelago` is a YOLO11n that keeps everything the default
+COCO model does for this system (people, for man-overboard; boats) and learns
+the Finnish archipelago from ABOships-PLUS: power boats, sailboats, ships and
+seamarks, seen from a boat at water level. It costs the same GPU as `coco`: it
+is the same network at the same input size, with five classes instead of 80.
+
+It is **not published**: you train it once (a few hours on a desktop GPU) with
+`training/train_archipelago.py`, then copy one file to the boat. It is off
+until you select it.
+
+| Class | Canonical label | What it means to the rest of the system |
+|---|---|---|
+| 0 | `person` | man-overboard rule, as with `coco` |
+| 1 | `boat` | vessel: AIS fusion, dark-target alerts |
+| 2 | `sailboat` | vessel |
+| 3 | `ship` | vessel (ferries, passenger, cargo, naval) |
+| 4 | `buoy` | ABOships' "stationary": seamarks and other floaters |
+
+## The data
+
+- **COCO 2017**: every image with a boat (2,609 train, 111 val) and 4,000 + 500
+  images with people, half of them with a person under 1% of the frame, since
+  a person in the water seen from a boat is small. Only these ~7,200 images are
+  downloaded (~1 GB), not all of COCO.
+- **ABOships-PLUS** ([Zenodo 10469672](https://zenodo.org/records/10469672),
+  CC BY 4.0, 8.1 GB): 8,377 annotated 1280×720 frames from a waterbus camera in
+  the Turku archipelago, in published train/val/test splits (5,866 / 1,267 /
+  1,244), 33,227 boxes in four classes: powerboat, sailboat, ship, stationary.
+
+Which images are used is fixed by the **data recipe** in
+`training/archipelago_recipe/` (text, a few hundred KB, committed): the COCO
+selection, the ABOships-PLUS split lists, and both archives' checksums. Every
+run builds the same dataset; `fetch-coco --reselect` makes a new selection.
+
+## Why it is not a plain merge
+
+A detector learns from what is *not* labelled too: an unlabelled object is a
+negative example. Putting the two datasets together naively teaches the model
+three wrong things:
+
+1. **ABOships-PLUS labels no people.** Its frames show passengers on deck
+   (and could show a person in the water), all unlabelled, so the model would
+   learn "a person here is background": the man-overboard class.
+2. **ABOships-PLUS removed every object under 16×16 px.** Distant boats stay
+   in the frames unlabelled and teach "a small boat is background", exactly
+   where early warning matters.
+3. **COCO's boats have no type**, while ABOships splits vessels into power,
+   sail and ship.
+
+`harmonize` fixes this with two teacher models and three confidence bands:
+
+- a confident teacher detection (≥ 0.60) **becomes a label**;
+- an uncertain one (0.25–0.60) is **painted out**: inpainted from the
+  surrounding water and sky, so it is neither a positive nor a negative example
+  (this is how "ignore this region" is expressed to a YOLO trainer, which has no
+  ignore label);
+- anything weaker is left alone.
+
+The **COCO teacher** (YOLO11x, run offline at 1280 px to see small objects)
+finds the people ABOships omits, and the small boats, which are painted out
+because their type is unknown. The **ABOships teacher** (a YOLO11s trained on
+ABOships alone) gives COCO boats a type and finds buoys in COCO images. Human
+labels are never removed, and painting is skipped wherever it would hide more
+than 10% of a labelled object (an unsure person standing on a labelled boat is
+left alone).
+
+Three further rules:
+
+- **Splits keep each video together.** ABOships-PLUS frames are 15 s apart from
+  whole-day videos; its own split is used as published. Without one, frames are
+  grouped by video, so near-copies of a test frame never end up in training.
+- **Rare classes are repeated** (repeat-factor sampling): a class in fewer than
+  30% of training images is seen more often, about twice for buoys.
+- **Image sizes come from the files.** ABOships-PLUS's annotation files state
+  box-sized image sizes (e.g. 10×26) for its 1280×720 frames; YOLO labels are
+  normalised by the size, so `prepare` reads each image's real size.
+
+All of this is plain Python in `training/archipelago_data.py`, tested in CI by
+`vision-service/tests/test_archipelago_data.py`.
+
+## What you need
+
+- An NVIDIA GPU with ≥ 8 GB for the training steps (a desktop RTX card: a few
+  hours in all). The Jetson can do it, slowly; a CPU cannot in useful time.
+  A free cloud GPU (Colab, Kaggle) works too.
+- ~25 GB of disk: the 8.1 GB ABOships-PLUS zip, ~7.5 GB of its images
+  extracted, ~1 GB of COCO, plus runs.
+- Python 3.10+ with `pip install ultralytics onnx onnxruntime onnxslim pyyaml`
+  (or run inside `ultralytics/ultralytics:latest`).
+
+## Train it
+
+Download `ABOships-PLUS.zip` from Zenodo (check it: `md5sum` should print
+`41eddef0a390a853ae8f18f519b6f959`), then from the repository root:
+
+```bash
+python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0
+```
+
+That runs every step below and ends with the comparison table. Everything
+lands under `training/_archipelago/` (git-ignored); the model is exported to
+`vision-service/deepstream/archipelago.onnx` and `vision-service/models/archipelago.pt`.
+The steps one by one, for re-running a part or changing settings:
+
+```bash
+python3 training/train_archipelago.py fetch-coco
+python3 training/train_archipelago.py prepare --abo ~/Downloads/ABOships-PLUS.zip
+python3 training/train_archipelago.py teacher --device 0
+python3 training/train_archipelago.py harmonize --device 0 \
+    --abo-teacher training/_archipelago/runs/teacher/weights/best.pt
+python3 training/train_archipelago.py train --device 0
+python3 training/train_archipelago.py export
+python3 training/train_archipelago.py evaluate --device 0 \
+    --model coco=yolo11n.pt \
+    --model archipelago=training/_archipelago/runs/archipelago/weights/best.pt
+```
+
+`prepare` reads the zip directly and extracts only the images it uses.
+`harmonize` and `train` can be re-run with other settings without preparing
+again: each starts from the labels `prepare` wrote.
+
+To try the whole pipeline on a laptop first (any CPU, ~10 minutes, a useless
+model): add `--limit 200 --epochs 2 --teacher-epochs 2 --imgsz 320
+--coco-teacher yolo11n.pt --device cpu` to `all`.
+
+## Before using it on the boat
+
+`evaluate` prints, for each model, per data source and target group:
+
+| Column | Meaning |
+|---|---|
+| `ap50` | average precision at IoU 0.5 over all confidences |
+| `recall`, `precision` | at the deployed confidence (`--conf`, 0.35) |
+| `small_recall` | recall on objects under 32×32 px: distant targets |
+| `type_acc` | for vessels found, how often power/sail/ship was right |
+
+Each source is scored only on what it labels (ABOships: vessel, buoy; COCO:
+person, vessel), and vessels are matched regardless of type, so `coco` and
+`archipelago` compare fairly.
+
+**Use it only if `coco/person` recall is at least the `coco` model's.** That
+row is man-overboard detection; better vessel scores do not make up for
+missing people. Then confirm on the water with the
+[onboard verification](onboard-verification.md) runbook, as for any model.
+
+## Use it
+
+**DeepStream** (Orin or Xavier). The `deepstream` volume keeps files you add
+across image updates:
+
+```bash
+docker compose -f docker-compose.deepstream.yml cp \
+  vision-service/deepstream/archipelago.onnx vision-service:/opt/vision-service/deepstream/
+echo "VISION_DETECTOR_MODEL=archipelago" >> .env
+docker compose -f docker-compose.deepstream.yml up -d
+```
+
+The first start builds the TensorRT engine (minutes). Export at the
+`detector.imgsz` the container uses (768; `export --imgsz`).
+
+**TensorRT** (`jetson`): copy `archipelago.pt` into the `models` volume the same
+way, build its engine there, and select both in `.env`:
+
+```bash
+docker compose -f docker-compose.jetson.yml cp \
+  vision-service/models/archipelago.pt vision-service:/opt/vision-service/models/
+docker compose -f docker-compose.jetson.yml run --rm vision-service \
+  python3 scripts/export_engine.py --weights models/archipelago.pt --imgsz 640 \
+    --out models/archipelago.engine
+printf 'VISION_DETECTOR_MODEL=archipelago\nVISION_MODEL_ENGINE=archipelago.engine\n' >> .env
+docker compose -f docker-compose.jetson.yml up -d
+```
+
+(`--imgsz 640` is `detector.imgsz` in the jetson config; a model trained at 768
+runs fine at 640.)
+
+**CPU**: uncomment the `archipelago.pt` mount in `docker-compose.cpu.yml` and set
+`VISION_DETECTOR_MODEL=archipelago` and `VISION_MODEL_PT=archipelago.pt`.
+
+Switch back by removing the lines from `.env`.
+
+## Licences
+
+- **ABOships-PLUS**: CC BY 4.0. Credit it where you show the model:
+  "ABOships-PLUS, Winsten, Iancu, Soloviev, Lilius, Åbo Akademi University,
+  doi:10.5281/zenodo.10469672".
+- **COCO**: annotations CC BY 4.0; the images are Flickr photos under their own
+  terms.
+- **Ultralytics** (the training code and YOLO11 weights) is AGPL-3.0, so the
+  model you train is too. That is why it is not baked into the published
+  images: keep it on your boat, or publish it under the AGPL.

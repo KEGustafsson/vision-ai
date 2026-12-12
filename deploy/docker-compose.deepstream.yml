@@ -25,6 +25,10 @@ services:
       VISION_MODE: deepstream
       # Refresh the deepstream volume from the image whenever the image changes.
       VISION_DS_SYNC_FROM_IMAGE: "1"
+      # Detection model (detector.model): coco by default; archipelago once you
+      # have trained it and copied archipelago.onnx into the deepstream volume
+      # (docs/training-archipelago.md).
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-coco}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL:?set VISION_CAMERA_AFT_URL in .env}
     volumes:

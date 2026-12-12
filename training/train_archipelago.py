@@ -1,0 +1,793 @@
+"""Train the archipelago model: COCO YOLO11n fine-tuned on COCO person/boat images
+merged with ABOships-PLUS, exported for this project's DeepStream and
+torch/TensorRT backends (detector.model: archipelago).
+
+See docs/training-archipelago.md for the why and the full walkthrough; the
+dataset rules live in training/archipelago_data.py.
+
+STEPS (each a subcommand; `all` runs them in order)
+=====
+  fetch-coco  COCO 2017 annotations, then only the images we use (~1 GB, not 19)
+  prepare     merge ABOships-PLUS and COCO into one YOLO dataset with video-safe
+              splits (reads the ABOships-PLUS zip directly, extracting only the
+              images it needs)
+  teacher     train an ABOships-only model, used to give COCO boats a type
+  harmonize   label/paint out what each source leaves unlabelled, with teachers
+  train       repeat-factor sampling, then fine-tune YOLO11n from COCO weights
+  export      DeepStream ONNX + labels, and a .pt for the torch/TensorRT backends
+  evaluate    compare models on the test split, per source and target group
+
+NEEDS a GPU for teacher/harmonize/train (a desktop RTX card: a few hours), plus
+`pip install ultralytics onnx onnxruntime onnxslim`. Everything lands under
+training/_archipelago/ (git-ignored) unless --work says otherwise.
+
+  python3 training/train_archipelago.py all --abo ABOships-PLUS.zip --device 0
+"""
+
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import shutil
+import sys
+import time
+import urllib.request
+import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from typing import Dict, List, Optional, Sequence
+
+TRAINING_DIR = Path(__file__).resolve().parent
+REPO_DIR = TRAINING_DIR.parent
+VISION_DIR = REPO_DIR / "vision-service"
+SCRIPTS_DIR = VISION_DIR / "scripts"
+DEEPSTREAM_DIR = VISION_DIR / "deepstream"
+MODELS_DIR = VISION_DIR / "models"
+DEFAULT_WORK = TRAINING_DIR / "_archipelago"
+# The data recipe: which COCO images, and ABOships-PLUS's published splits, so
+# every run builds the same dataset. Text only; no images are committed.
+RECIPE_DIR = TRAINING_DIR / "archipelago_recipe"
+COCO_RECIPE = RECIPE_DIR / "coco_selection.json"
+ABO_RECIPE = RECIPE_DIR / "aboships_plus_splits.json"
+
+sys.path.insert(0, str(TRAINING_DIR))
+import archipelago_data as ad  # noqa: E402
+
+COCO_ANN_URL = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
+COCO_IMG_URL = "http://images.cocodataset.org/{split}/{file}"
+COCO_SETS = (("train2017", "train"), ("val2017", "val"))
+
+
+def _classmap():
+    """vision-service's class map, loaded by file: it needs nothing but the stdlib,
+    while importing it as app.detector.classmap would pull in the service's
+    pydantic config, which a training container may not have."""
+    spec = importlib.util.spec_from_file_location(
+        "classmap", VISION_DIR / "app" / "detector" / "classmap.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _download(url: str, dest: Path, retries: int = 4) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
+    for attempt in range(retries):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
+                shutil.copyfileobj(r, f, 1 << 20)
+            tmp.replace(dest)
+            return
+        except OSError as e:
+            if attempt == retries - 1:
+                raise SystemExit(f"download failed: {url}: {e}")
+            time.sleep(2 ** (attempt + 1))
+
+
+def _table(rows: Dict[str, Dict[str, int]]) -> str:
+    cols = ["images", *ad.CLASS_NAMES]
+    lines = ["  " + f"{'split/source':<14}" + "".join(f"{c:>10}" for c in cols)]
+    for k in sorted(rows):
+        lines.append("  " + f"{k:<14}" + "".join(f"{rows[k][c]:>10}" for c in cols))
+    return "\n".join(lines)
+
+
+# ── fetch-coco ────────────────────────────────────────────────────────────────
+def _coco_records(
+    coco: Path, keep: Optional[Dict[str, set]] = None, must_exist: bool = True
+) -> Dict[str, List[ad.ImageRecord]]:
+    """COCO records per set. Without must_exist, image paths are where
+    fetch-coco puts them, whether or not they are there yet."""
+    out = {}
+    for folder, _ in COCO_SETS:
+        ann = coco / "annotations" / f"instances_{folder}.json"
+        if not ann.is_file():
+            raise SystemExit(
+                f"{ann} missing: run fetch-coco first, or point --coco at a "
+                "COCO 2017 copy with annotations/ and train2017/, val2017/"
+            )
+        if must_exist:
+            resolve = ad.image_resolver([coco / "images" / folder, coco / folder])
+        else:
+
+            def resolve(name, _d, folder=folder):
+                return coco / "images" / folder / name
+
+        recs, stats = ad.read_coco_json(
+            ann,
+            "coco",
+            ad.COCO_NAME_MAP,
+            False,
+            resolve,
+            keep.get(folder, set()) if keep is not None else None,
+        )
+        out[folder] = recs
+        print(
+            f"  {folder}: {len(recs)} images ({stats['crowd']} dropped for crowd regions, "
+            f"{stats['missing']} not found)"
+        )
+    return out
+
+
+def _select(recs: Dict[str, List[ad.ImageRecord]], args) -> Dict[str, List[ad.ImageRecord]]:
+    return {
+        "train2017": ad.select_coco(recs["train2017"], args.person_images, args.seed),
+        "val2017": ad.select_coco(recs["val2017"], args.val_person_images, args.seed),
+    }
+
+
+def _sha256(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def cmd_fetch_coco(args) -> None:
+    coco = args.coco
+    ann_dir = coco / "annotations"
+    zpath = coco / "annotations_trainval2017.zip"
+    if not all((ann_dir / f"instances_{f}.json").is_file() for f, _ in COCO_SETS):
+        if not zpath.is_file():
+            print(f"downloading COCO annotations (253 MB) → {zpath}")
+            _download(COCO_ANN_URL, zpath)
+        with zipfile.ZipFile(zpath) as z:
+            for f, _ in COCO_SETS:
+                z.extract(f"annotations/instances_{f}.json", coco)
+    if args.reselect or not COCO_RECIPE.is_file():
+        print(
+            f"choosing COCO images ({args.person_images} train, {args.val_person_images} val "
+            "people images, plus every boat image)"
+        )
+        chosen = _select(_coco_records(coco, must_exist=False), args)
+    else:
+        recipe = json.loads(COCO_RECIPE.read_text())
+        want = recipe["annotations"]["sha256"]
+        if zpath.is_file() and _sha256(zpath) != want:
+            print(
+                f"WARNING: {zpath} differs from the recipe's (sha256 {want[:12]}…); the "
+                "selection may not match these annotations"
+            )
+        print(f"using the recipe's COCO selection ({COCO_RECIPE.relative_to(REPO_DIR)})")
+        keep = {f: set(v) for f, v in recipe["images"].items()}
+        chosen = _coco_records(coco, keep, must_exist=False)
+    if args.limit:
+        chosen = {
+            f: rs[: args.limit if f == "train2017" else max(1, args.limit // 4)]
+            for f, rs in chosen.items()
+        }
+    jobs = [
+        (COCO_IMG_URL.format(split=f, file=r.path.name), r.path)
+        for f, rs in chosen.items()
+        for r in rs
+        if not r.path.is_file()
+    ]
+    print(
+        f"selected {sum(len(v) for v in chosen.values())} COCO images; " f"{len(jobs)} to download"
+    )
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        for i, _ in enumerate(pool.map(lambda j: _download(*j), jobs), 1):
+            if i % 500 == 0 or i == len(jobs):
+                print(f"  {i}/{len(jobs)}")
+    (coco / "selection.json").write_text(
+        json.dumps({f: sorted(r.key for r in rs) for f, rs in chosen.items()}, indent=1)
+    )
+    print(f"wrote {coco / 'selection.json'} (prepare uses it)")
+
+
+# ── prepare ───────────────────────────────────────────────────────────────────
+def _abo_from_zip(zpath: Path, extract_dir: Path):
+    """Read ABOships-PLUS straight from its zip: annotation files are extracted,
+    images only once chosen (returns the records and an extract-on-demand step)."""
+    z = zipfile.ZipFile(zpath)
+    names = z.namelist()
+    jsons = [n for n in names if n.lower().endswith(".json") and "__macosx" not in n.lower()]
+    by_base: Dict[str, List[str]] = {}
+    for n in names:
+        if Path(n).suffix.lower() in ad.IMAGE_EXTS:
+            by_base.setdefault(Path(n).name, []).append(n)
+    for n in jsons:
+        target = extract_dir / n
+        if not target.is_file():
+            z.extract(n, extract_dir)
+
+    def resolve(file_name: str, ann_dir: Path) -> Optional[Path]:
+        rel = Path(file_name).as_posix()
+        hits = by_base.get(Path(file_name).name, [])
+        pick = None
+        if len(hits) == 1:
+            pick = hits[0]
+        else:
+            ends = [h for h in hits if h.endswith(rel)]
+            pick = ends[0] if len(ends) == 1 else None
+        return extract_dir / pick if pick else None
+
+    def extract(paths: Sequence[Path]) -> None:
+        todo = [p for p in paths if not p.is_file()]
+        for i, p in enumerate(todo, 1):
+            z.extract(p.relative_to(extract_dir).as_posix(), extract_dir)
+            if i % 2000 == 0 or i == len(todo):
+                print(f"  extracted {i}/{len(todo)} ABOships images")
+
+    files = [extract_dir / n for n in jsons]
+    return files, resolve, extract
+
+
+def _read_abo(args) -> List[ad.ImageRecord]:
+    src: Path = args.abo
+    if src.is_file() and src.suffix.lower() == ".zip":
+        files, resolve, extract = _abo_from_zip(src, args.abo_extract)
+    elif src.is_dir():
+        files, resolve, extract = ad.find_coco_jsons(src), ad.image_resolver([src]), None
+    else:
+        raise SystemExit(f"--abo {src}: give the ABOships-PLUS .zip or its extracted folder")
+    files = [f for f in files if ad.is_coco_json(f)]
+    if not files:
+        raise SystemExit(f"no COCO-format annotation file found in {src}")
+    records: List[ad.ImageRecord] = []
+    for f in files:
+        recs, stats = ad.read_coco_json(f, "abo", ad.ABO_NAME_MAP, True, resolve)
+        print(
+            f"  {f.name}: {stats['images']} images, {stats['boxes']} boxes, "
+            f"{stats['missing']} images not found, split from name: {ad.split_from_name(f)}"
+        )
+        total = stats["images"] + stats["missing"]
+        if total and stats["missing"] / total > 0.05:
+            raise SystemExit(f"{stats['missing']} of {total} images in {f} not found in {src}")
+        records += recs
+    seen = set()
+    unique = []
+    for r in records:  # an image listed in two files (e.g. all.json and train.json)
+        if r.path not in seen:
+            seen.add(r.path)
+            unique.append(r)
+    ad.assign_splits(unique, seed=args.seed)
+    _check_abo_recipe(unique)
+    unique = _limit(unique, args.limit)
+    if extract:
+        extract([r.path for r in unique])
+    return unique
+
+
+def _check_abo_recipe(records: Sequence[ad.ImageRecord]) -> None:
+    """Report how the ABOships-PLUS data read compares with the recipe's splits."""
+    if not ABO_RECIPE.is_file():
+        return
+    want = {s: set(v) for s, v in json.loads(ABO_RECIPE.read_text())["splits"].items()}
+    got: Dict[str, set] = {}
+    for r in records:
+        got.setdefault(r.split, set()).add(r.path.name)
+    every = set().union(*want.values())
+    missing = sum(len(want[s] - got.get(s, set())) for s in want)
+    extra = sum(len(v - every) for v in got.values())
+    moved = sum(len((got.get(s, set()) - want[s]) & every) for s in want)
+    if not (missing or extra or moved):
+        print("  matches the recipe's ABOships-PLUS splits")
+    else:
+        print(
+            f"  differs from the recipe's ABOships-PLUS splits: {missing} images missing, "
+            f"{extra} not in the recipe, {moved} in another split (expected with --limit "
+            "or another release)"
+        )
+
+
+def _limit(records: List[ad.ImageRecord], limit: int) -> List[ad.ImageRecord]:
+    """--limit: keep at most `limit` train and limit/4 val/test images (smoke tests)."""
+    if not limit:
+        return records
+    out = []
+    for split in ad.SPLITS:
+        rs = sorted((r for r in records if r.split == split), key=lambda r: r.key)
+        n = limit if split == "train" else max(1, limit // 4)
+        step = max(1, len(rs) // n)
+        out += rs[::step][:n]
+    return out
+
+
+def cmd_prepare(args) -> None:
+    print(f"reading ABOships-PLUS from {args.abo}")
+    abo = _read_abo(args)
+    print(f"reading COCO from {args.coco}")
+    sel_file = args.coco / "selection.json"
+    if sel_file.is_file():
+        keep = {k: set(v) for k, v in json.loads(sel_file.read_text()).items()}
+    elif COCO_RECIPE.is_file():
+        keep = {k: set(v) for k, v in json.loads(COCO_RECIPE.read_text())["images"].items()}
+    else:
+        keep = None
+    coco_sets = _coco_records(args.coco, keep) if keep else _select(_coco_records(args.coco), args)
+    coco: List[ad.ImageRecord] = []
+    for folder, split in COCO_SETS:
+        for r in coco_sets[folder]:
+            r.split, r.group = split, r.key
+            coco.append(r)
+    ad.split_coco_val(coco, seed=args.seed)
+    coco = _limit(coco, args.limit)
+    records = abo + coco
+    fixed = ad.fix_image_sizes(records)
+    if fixed:
+        print(
+            f"  took the real size from the file for {fixed} images whose annotation "
+            "stated another (ABOships-PLUS states box-sized image sizes)"
+        )
+    if args.data.exists():
+        if not (args.data / "manifest.json").is_file() and any(args.data.iterdir()):
+            raise SystemExit(
+                f"--data {args.data} is not empty and not a dataset prepare "
+                "wrote; refusing to overwrite it"
+            )
+        shutil.rmtree(args.data)
+    manifest = ad.write_dataset(records, args.data, copy=args.copy)
+    print(f"\nwrote {args.data}  ({len(manifest['images'])} images)")
+    print(_table(ad.class_counts(manifest["images"])))
+    no_person = all(e["source"] != "coco" for e in manifest["images"])
+    if no_person:
+        print(
+            "\nWARNING: no COCO images, so no person labels: the model would lose "
+            "man-overboard detection."
+        )
+
+
+# ── models ────────────────────────────────────────────────────────────────────
+def _yolo(weights: str):
+    try:
+        from ultralytics import YOLO
+    except ImportError:
+        raise SystemExit("needs ultralytics: pip install ultralytics onnx onnxruntime onnxslim")
+    return YOLO(weights)
+
+
+def _clear_caches(data: Path) -> None:
+    for c in (data / "labels").glob("*.cache"):
+        c.unlink()
+    for c in data.glob("*.cache"):
+        c.unlink()
+
+
+def _train_kwargs(args, run_name: str) -> dict:
+    return dict(
+        epochs=args.epochs,
+        imgsz=args.imgsz,
+        batch=args.batch,
+        device=args.device,
+        workers=args.workers,
+        project=str(args.work / "runs"),
+        name=run_name,
+        exist_ok=True,
+        seed=args.seed,
+        cos_lr=True,
+        close_mosaic=min(15, args.epochs),
+        patience=args.patience,
+        plots=True,
+    )
+
+
+def cmd_teacher(args) -> None:
+    manifest = ad.load_manifest(args.data)
+    ad.restore(args.data, manifest)  # train on ABOships' own labels, not harmonised ones
+    lists = {}
+    for split in ("train", "val"):
+        # The paths under images/ (not the symlink targets): the trainer finds
+        # each label by swapping images/ for labels/ in the path.
+        paths = [
+            str(ad.image_file(args.data, e).absolute())
+            for e in manifest["images"]
+            if e["source"] == "abo" and e["split"] == split
+        ]
+        lists[split] = args.data / f"abo_{split}.txt"
+        lists[split].write_text("\n".join(paths) + "\n")
+    data_yaml = ad.write_data_yaml(
+        args.data, train=lists["train"].name, val=lists["val"].name, name="teacher.yaml"
+    )
+    _clear_caches(args.data)
+    print(f"training the ABOships teacher from {args.model} on {data_yaml}")
+    _yolo(args.model).train(data=str(data_yaml), **_train_kwargs(args, "teacher"))
+    best = args.work / "runs" / "teacher" / "weights" / "best.pt"
+    print(f"teacher: {best}")
+
+
+def _teacher_map(model, wanted: Dict[str, int]) -> Dict[int, int]:
+    """Teacher class index → unified id, by class name."""
+    names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
+    return {i: wanted[n] for i, n in names.items() if n in wanted}
+
+
+def _predict(model, paths: List[str], cls_map: Dict[int, int], args) -> Dict[str, List[ad.Det]]:
+    out: Dict[str, List[ad.Det]] = {}
+    for i in range(0, len(paths), 256):
+        chunk = paths[i : i + 256]
+        for path, res in zip(
+            chunk,
+            model.predict(
+                source=chunk,
+                imgsz=args.teacher_imgsz,
+                conf=args.lo * 0.8,
+                iou=0.6,
+                device=args.device,
+                verbose=False,
+                stream=True,
+                max_det=300,
+            ),
+        ):
+            dets = []
+            b = res.boxes
+            for (x1, y1, x2, y2), c, k in zip(b.xyxy.tolist(), b.conf.tolist(), b.cls.tolist()):
+                if int(k) in cls_map:
+                    dets.append(ad.Det(cls_map[int(k)], x1, y1, x2, y2, conf=float(c)))
+            out[path] = dets
+        print(f"  {min(i + 256, len(paths))}/{len(paths)}")
+    return out
+
+
+def cmd_harmonize(args) -> None:
+    import cv2
+
+    manifest = ad.load_manifest(args.data)
+    ad.restore(args.data, manifest)
+    entries = [e for e in manifest["images"] if e["split"] in ("train", "val")]
+    paths = [str(ad.image_file(args.data, e)) for e in entries]
+    bands = ad.Bands(hi=args.hi, lo=args.lo)
+
+    print(f"COCO teacher {args.coco_teacher} on {len(paths)} train/val images")
+    coco_t = _yolo(args.coco_teacher)
+    coco_dets = _predict(coco_t, paths, _teacher_map(coco_t, ad.COCO_NAME_MAP), args)
+    abo_dets: Dict[str, List[ad.Det]] = {}
+    if args.abo_teacher:
+        print(f"ABOships teacher {args.abo_teacher}")
+        abo_t = _yolo(str(args.abo_teacher))
+        wanted = {n: i for i, n in enumerate(ad.CLASS_NAMES) if i != ad.PERSON}
+        abo_dets = _predict(abo_t, paths, _teacher_map(abo_t, wanted), args)
+    else:
+        print("no --abo-teacher: COCO boats stay untyped 'boat', no buoys are found in COCO")
+
+    totals: Dict[str, int] = {}
+    painted = 0
+    for e, path in zip(entries, paths):
+        h = ad.harmonize(
+            ad.entry_boxes(e), e["source"], coco_dets.get(path, []), abo_dets.get(path, []), bands
+        )
+        for k, v in h.changes.items():
+            totals[k] = totals.get(k, 0) + v
+        lines = ad.yolo_lines(h.boxes, e["width"], e["height"])
+        ad.label_file(args.data, e).write_text("\n".join(lines) + ("\n" if lines else ""))
+        if h.ignore:
+            img = cv2.imread(e["original"])
+            if img is None:
+                raise SystemExit(f"cannot read {e['original']}")
+            target = ad.image_file(args.data, e)
+            if target.is_symlink() or target.exists():
+                target.unlink()
+            cv2.imwrite(str(target), ad.paint_out(img, h.ignore))
+            painted += 1
+    report = {
+        "bands": vars(bands),
+        "coco_teacher": args.coco_teacher,
+        "abo_teacher": str(args.abo_teacher or ""),
+        "images": len(entries),
+        "images_painted": painted,
+        "changes": totals,
+    }
+    (args.data / "harmonize_report.json").write_text(json.dumps(report, indent=1))
+    print(json.dumps(report, indent=1))
+
+
+def cmd_train(args) -> None:
+    manifest = ad.load_manifest(args.data)
+    ad.clear_repeats(args.data)
+    train = [e for e in manifest["images"] if e["split"] == "train"]
+    classes = {e["key"]: ad.label_classes(ad.label_file(args.data, e)) for e in train}
+    counts = ad.repeat_counts(
+        ad.repeat_factors(classes, args.rfs_threshold, args.max_repeat), args.seed
+    )
+    added = ad.make_repeats(args.data, manifest, counts)
+    print(f"repeat-factor sampling: {len(train)} training images + {added} repeats")
+    _clear_caches(args.data)
+    data_yaml = ad.write_data_yaml(args.data, train="images/train")
+    print(f"training {args.model} on {data_yaml}")
+    _yolo(args.model).train(data=str(data_yaml), **_train_kwargs(args, args.name))
+    print(f"model: {args.work / 'runs' / args.name / 'weights' / 'best.pt'}")
+
+
+# ── export ────────────────────────────────────────────────────────────────────
+def cmd_export(args) -> None:
+    weights = args.weights or (args.work / "runs" / args.name / "weights" / "best.pt")
+    model = _yolo(str(weights))
+    names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
+    got = [names[i] for i in sorted(names)]
+    if got != ad.CLASS_NAMES:
+        raise SystemExit(f"{weights} has classes {got}, expected {ad.CLASS_NAMES}")
+    print(f"exporting {weights} (imgsz {args.imgsz})")
+    stock = Path(
+        model.export(format="onnx", opset=12, dynamic=True, simplify=True, imgsz=args.imgsz)
+    )
+    sys.path.insert(0, str(SCRIPTS_DIR))
+    import convert_to_deepstream as conv
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    n, nc = conv.convert(stock, args.out, force=False, imgsz=args.imgsz)
+    if nc != len(ad.CLASS_NAMES):
+        raise SystemExit(f"exported model has {nc} classes, expected {len(ad.CLASS_NAMES)}")
+    try:
+        conv.validate(stock, args.out, imgsz=args.imgsz)
+    except ImportError:
+        print("  (onnxruntime missing: skipped the numeric cross-check)")
+    (args.out.parent / "labels_archipelago.txt").write_text("\n".join(ad.CLASS_NAMES) + "\n")
+    args.pt_out.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(weights, args.pt_out)
+    print(f"""
+DeepStream ONNX : {args.out}  ({n} anchors x 6, input {args.imgsz})
+torch weights   : {args.pt_out}
+
+Use it (see docs/training-archipelago.md):
+  DeepStream    copy archipelago.onnx into the container's deepstream/ folder, set
+                VISION_DETECTOR_MODEL=archipelago, remove any old
+                archipelago.onnx_b*_gpu0_fp16.engine, restart. detector.imgsz must
+                be {args.imgsz}.
+  torch/TensorRT  VISION_DETECTOR_MODEL=archipelago VISION_MODEL_PT=archipelago.pt
+                (TensorRT: build the engine from it with scripts/export_engine.py).
+""")
+
+
+# ── evaluate ──────────────────────────────────────────────────────────────────
+def cmd_evaluate(args) -> None:
+    cm = _classmap()
+    manifest = ad.load_manifest(args.data)
+    entries = [e for e in manifest["images"] if e["split"] == args.split]
+    gt = {e["original"]: (e["source"], ad.entry_boxes(e)) for e in entries}
+    paths = list(gt)
+    report = {}
+    for spec in args.model:
+        name, _, weights = spec.partition("=")
+        if name not in cm.MODEL_PGIE_CONFIG or not weights:
+            raise SystemExit(
+                f"--model {spec}: use NAME=WEIGHTS with NAME one of "
+                f"{sorted(cm.MODEL_PGIE_CONFIG)}"
+            )
+        model = _yolo(weights)
+        preds: Dict[str, List[ad.Pred]] = {}
+        for i in range(0, len(paths), 256):
+            chunk = paths[i : i + 256]
+            for path, res in zip(
+                chunk,
+                model.predict(
+                    source=chunk,
+                    imgsz=args.imgsz,
+                    conf=0.01,
+                    iou=0.6,
+                    device=args.device,
+                    verbose=False,
+                    stream=True,
+                    max_det=300,
+                ),
+            ):
+                b = res.boxes
+                preds[path] = [
+                    ad.Pred(cm.label_for_model(name, int(k))[0], float(c), x1, y1, x2, y2)
+                    for (x1, y1, x2, y2), c, k in zip(
+                        b.xyxy.tolist(), b.conf.tolist(), b.cls.tolist()
+                    )
+                ]
+        report[spec] = ad.evaluate(gt, preds, conf=args.conf)
+    keys = sorted({k for r in report.values() for k in r})
+    metrics = ("n_gt", "ap50", "recall", "precision", "small_recall", "type_acc")
+    print(f"\n{args.split} split, {len(entries)} images; recall/precision at conf {args.conf}")
+    for k in keys:
+        print(f"\n  {k}")
+        print("    " + f"{'model':<40}" + "".join(f"{m:>13}" for m in metrics))
+        for spec, r in report.items():
+            row = r.get(k, {})
+            cells = "".join(
+                f"{row.get(m, float('nan')):>13.3f}" if m != "n_gt" else f"{int(row.get(m, 0)):>13}"
+                for m in metrics
+            )
+            print("    " + f"{spec[:40]:<40}" + cells)
+    out = args.out or (args.data / f"evaluation_{args.split}.json")
+    out.write_text(json.dumps(report, indent=1))
+    print(f"\nwrote {out}")
+
+
+def cmd_all(args) -> None:
+    cmd_fetch_coco(args)
+    cmd_prepare(args)
+    teacher_args = argparse.Namespace(
+        **{**vars(args), "model": args.teacher_model, "epochs": args.teacher_epochs}
+    )
+    cmd_teacher(teacher_args)
+    args.abo_teacher = args.work / "runs" / "teacher" / "weights" / "best.pt"
+    cmd_harmonize(args)
+    cmd_train(args)
+    args.weights = None
+    cmd_export(args)
+    args.model = [
+        f"coco={args.coco_baseline}",
+        f"archipelago={args.work / 'runs' / args.name / 'weights' / 'best.pt'}",
+    ]
+    args.split, args.out = "test", None
+    cmd_evaluate(args)
+
+
+# ── arguments ─────────────────────────────────────────────────────────────────
+def main(argv: Optional[Sequence[str]] = None) -> None:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p, *groups: str) -> None:
+        p.add_argument("--work", type=Path, default=DEFAULT_WORK, help="working folder")
+        p.add_argument("--seed", type=int, default=0)
+        if "data" in groups:
+            p.add_argument("--data", type=Path, help="the merged dataset (default WORK/dataset)")
+        if "coco" in groups:
+            p.add_argument("--coco", type=Path, help="COCO 2017 folder (default WORK/coco)")
+            p.add_argument(
+                "--person-images",
+                type=int,
+                default=4000,
+                help="COCO train images with people (all boat images are kept)",
+            )
+            p.add_argument("--val-person-images", type=int, default=500)
+        if "limit" in groups:
+            p.add_argument(
+                "--limit",
+                type=int,
+                default=0,
+                help="smoke test: at most this many train images per source",
+            )
+        if "device" in groups:
+            p.add_argument("--device", default="0", help="'0' for the first GPU, 'cpu'")
+        if "train" in groups:
+            p.add_argument("--epochs", type=int, default=150)
+            p.add_argument(
+                "--imgsz",
+                type=int,
+                default=768,
+                help="match detector.imgsz in config/deepstream.yaml",
+            )
+            p.add_argument("--batch", type=int, default=16, help="-1: largest that fits")
+            p.add_argument("--workers", type=int, default=8)
+            p.add_argument("--patience", type=int, default=40)
+        if "harmonize" in groups:
+            p.add_argument(
+                "--coco-teacher",
+                default="yolo11x.pt",
+                help="COCO model that finds people/boats ABOships leaves unlabelled "
+                "(bigger is better: it runs once, offline)",
+            )
+            p.add_argument(
+                "--teacher-imgsz",
+                type=int,
+                default=1280,
+                help="teacher input size; large, to see the small objects",
+            )
+            p.add_argument("--hi", type=float, default=0.60, help="label above this confidence")
+            p.add_argument("--lo", type=float, default=0.25, help="paint out between this and --hi")
+
+    p = sub.add_parser("fetch-coco", help="download COCO annotations and the chosen images")
+    common(p, "coco", "limit")
+    p.add_argument(
+        "--reselect",
+        action="store_true",
+        help="choose images with --person-images/--val-person-images/--seed "
+        "instead of using the recipe's selection",
+    )
+    p.set_defaults(func=cmd_fetch_coco)
+
+    p = sub.add_parser("prepare", help="merge ABOships-PLUS and COCO into one dataset")
+    common(p, "data", "coco", "limit")
+    p.add_argument("--abo", type=Path, required=True, help="ABOships-PLUS.zip or its folder")
+    p.add_argument(
+        "--abo-extract",
+        type=Path,
+        help="where to extract from the zip " "(default WORK/aboships-plus)",
+    )
+    p.add_argument("--copy", action="store_true", help="copy images instead of symlinking")
+    p.set_defaults(func=cmd_prepare)
+
+    p = sub.add_parser("teacher", help="train the ABOships-only teacher")
+    common(p, "data", "device", "train")
+    p.add_argument("--model", default="yolo11s.pt")
+    p.set_defaults(func=cmd_teacher, epochs=60)
+
+    p = sub.add_parser("harmonize", help="pseudo-label and paint out with teachers")
+    common(p, "data", "device", "harmonize")
+    p.add_argument("--abo-teacher", type=Path, help="the teacher step's best.pt (optional)")
+    p.set_defaults(func=cmd_harmonize)
+
+    p = sub.add_parser("train", help="train the archipelago model")
+    common(p, "data", "device", "train")
+    p.add_argument("--model", default="yolo11n.pt", help="start from these COCO weights")
+    p.add_argument("--name", default="archipelago", help="run name")
+    p.add_argument(
+        "--rfs-threshold",
+        type=float,
+        default=0.30,
+        help="classes in fewer than this share of training images are repeated "
+        "(with five classes, 0.3 makes buoy and sailboat count)",
+    )
+    p.add_argument("--max-repeat", type=float, default=4.0)
+    p.set_defaults(func=cmd_train)
+
+    p = sub.add_parser("export", help="DeepStream ONNX + labels, and the .pt")
+    common(p, "data")
+    p.add_argument("--weights", type=Path, help="default WORK/runs/NAME/weights/best.pt")
+    p.add_argument("--name", default="archipelago")
+    p.add_argument("--imgsz", type=int, default=768)
+    p.add_argument("--out", type=Path, default=DEEPSTREAM_DIR / "archipelago.onnx")
+    p.add_argument("--pt-out", type=Path, default=MODELS_DIR / "archipelago.pt")
+    p.set_defaults(func=cmd_export)
+
+    p = sub.add_parser("evaluate", help="compare models on the test split")
+    common(p, "data", "device")
+    p.add_argument(
+        "--model",
+        action="append",
+        required=True,
+        help="NAME=WEIGHTS, NAME the detector.model it is (coco, archipelago, "
+        "forward-watch...); repeat to compare",
+    )
+    p.add_argument("--split", default="test", choices=ad.SPLITS)
+    p.add_argument("--imgsz", type=int, default=768)
+    p.add_argument("--conf", type=float, default=0.35, help="the deployed confidence")
+    p.add_argument("--out", type=Path)
+    p.set_defaults(func=cmd_evaluate)
+
+    p = sub.add_parser("all", help="every step, in order")
+    common(p, "data", "coco", "limit", "device", "train", "harmonize")
+    p.add_argument("--abo", type=Path, required=True)
+    p.add_argument("--abo-extract", type=Path)
+    p.add_argument("--copy", action="store_true")
+    p.add_argument("--reselect", action="store_true")
+    p.add_argument("--model", default="yolo11n.pt")
+    p.add_argument("--name", default="archipelago")
+    p.add_argument("--teacher-model", default="yolo11s.pt")
+    p.add_argument("--teacher-epochs", type=int, default=60)
+    p.add_argument("--rfs-threshold", type=float, default=0.30)
+    p.add_argument("--max-repeat", type=float, default=4.0)
+    p.add_argument("--conf", type=float, default=0.35)
+    p.add_argument(
+        "--coco-baseline",
+        default="yolo11n.pt",
+        help="the current coco model, for the final comparison",
+    )
+    p.add_argument("--out", type=Path, default=DEEPSTREAM_DIR / "archipelago.onnx")
+    p.add_argument("--pt-out", type=Path, default=MODELS_DIR / "archipelago.pt")
+    p.set_defaults(func=cmd_all)
+
+    args = ap.parse_args(argv)
+    for k, v in vars(args).items():  # absolute paths: steps may run from anywhere
+        if isinstance(v, Path):
+            setattr(args, k, v.resolve())
+    for attr, default in (("data", "dataset"), ("coco", "coco"), ("abo_extract", "aboships-plus")):
+        if hasattr(args, attr) and getattr(args, attr) is None:
+            setattr(args, attr, args.work / default)
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

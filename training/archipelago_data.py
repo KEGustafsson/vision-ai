@@ -1,0 +1,955 @@
+"""Dataset logic for the archipelago model: COCO person/boat images merged with
+ABOships-PLUS into one YOLO dataset, harmonised so the two sources don't teach
+the model contradictory things.
+
+Pure Python (plus numpy, and OpenCV for painting): no torch or ultralytics
+import, so every rule here is unit-tested in CI
+(vision-service/tests/test_archipelago_data.py). The training CLI,
+train_archipelago.py, runs the models and calls into this module.
+
+WHY MERGING NEEDS MORE THAN CONCATENATION
+=========================================
+A detector learns from what is labelled AND from what is not: an unlabelled
+object is a negative example. Concatenating the two datasets therefore teaches
+three wrong lessons:
+
+* ABOships-PLUS labels no people, so every person on a deck or in the water in
+  its 9,880 images teaches "a person here is background", which is the
+  man-overboard class.
+* ABOships-PLUS removed every object smaller than 16x16 pixels, so distant boats
+  are left in the images unlabelled and teach "a small boat is background",
+  exactly where early warning matters.
+* COCO labels "boat" without a type, while ABOships splits vessels into
+  powerboat, sailboat and ship.
+
+harmonize() fixes these with teacher models, in three confidence bands: a
+confident teacher detection becomes a label; an uncertain one is painted out of
+the image (inpainted), so it is neither a positive nor a negative example; a
+weak one is left alone. Painting out is how "ignore this region" is expressed
+to a YOLO trainer, which has no ignore label. A COCO-trained teacher finds the
+people (and small boats) ABOships omits; an ABOships-trained teacher gives COCO
+boats a type and finds buoys.
+
+The rest: sequence-grouped splits (frames from one video never straddle train
+and test), repeat-factor sampling (rare classes such as buoy are seen more often
+in training), and an evaluation that scores each source only on the classes it
+actually labels, so models with different class sets compare fairly.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import random
+import re
+import shutil
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+# ── the unified label space ────────────────────────────────────────────────────
+# MUST match _AP_LABEL in vision-service/app/detector/classmap.py and
+# vision-service/deepstream/labels_archipelago.txt (a test holds them together).
+CLASS_NAMES = ["person", "boat", "sailboat", "ship", "buoy"]
+PERSON, BOAT, SAILBOAT, SHIP, BUOY = range(5)
+VESSELS = (BOAT, SAILBOAT, SHIP)
+
+SPLITS = ("train", "val", "test")
+IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".bmp")
+
+
+def norm_name(name: str) -> str:
+    """Compare category names by letters and digits only, case-insensitively."""
+    return re.sub(r"[^a-z0-9]", "", name.lower())
+
+
+# ABOships-PLUS publishes four superclasses (powerboat, ship, sailboat,
+# stationary); the original ABOships had eleven finer ones, which some releases
+# keep as category names with the superclass in `supercategory`. Both spellings
+# map here. Anything else stops the run (see map_categories) rather than being
+# guessed.
+ABO_NAME_MAP = {
+    norm_name(k): v
+    for k, v in {
+        "powerboat": BOAT,
+        "boat": BOAT,
+        "motorboat": BOAT,
+        "sailboat": SAILBOAT,
+        "ship": SHIP,
+        "cargoship": SHIP,
+        "cruiseship": SHIP,
+        "ferry": SHIP,
+        "militaryship": SHIP,
+        "passengership": SHIP,
+        "miscboat": SHIP,
+        "stationary": BUOY,
+        "seamark": BUOY,
+        "miscellaneous floater": BUOY,
+        "misc floater": BUOY,
+        "floater": BUOY,
+    }.items()
+}
+
+# COCO: only these two of its 80 categories are kept; the rest are not ours.
+COCO_NAME_MAP = {"person": PERSON, "boat": BOAT}
+
+
+# ── boxes ──────────────────────────────────────────────────────────────────────
+@dataclass
+class Box:
+    """A labelled box in image pixels."""
+
+    cls: int
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+    @property
+    def area(self) -> float:
+        return max(0.0, self.x2 - self.x1) * max(0.0, self.y2 - self.y1)
+
+    def xyxy(self) -> Tuple[float, float, float, float]:
+        return (self.x1, self.y1, self.x2, self.y2)
+
+
+@dataclass
+class Det(Box):
+    """A model detection: a box with a confidence."""
+
+    conf: float = 0.0
+
+
+def _inter(a: Box, b: Box) -> float:
+    w = min(a.x2, b.x2) - max(a.x1, b.x1)
+    h = min(a.y2, b.y2) - max(a.y1, b.y1)
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def iou(a: Box, b: Box) -> float:
+    inter = _inter(a, b)
+    union = a.area + b.area - inter
+    return inter / union if union > 0 else 0.0
+
+
+def ioa(a: Box, b: Box) -> float:
+    """Intersection over the area of ``a``: how much of ``a`` lies inside ``b``."""
+    return _inter(a, b) / a.area if a.area > 0 else 0.0
+
+
+# ── reading COCO-format annotations ────────────────────────────────────────────
+@dataclass
+class ImageRecord:
+    key: str  # unique name in the merged dataset
+    source: str  # "abo" | "coco"
+    path: Path  # the original image file
+    width: int
+    height: int
+    boxes: List[Box]
+    split: Optional[str] = None  # train | val | test, set by the reader or assign_splits
+    group: str = ""  # images of one group never straddle splits
+    small_person: bool = False  # COCO: holds a person under 1% of the frame
+
+
+def map_categories(
+    categories: Sequence[dict],
+    name_map: Dict[str, int],
+    strict: bool,
+) -> Dict[int, Optional[int]]:
+    """COCO category id → unified class id (None: not one of ours).
+
+    ``strict``: an unknown category is an error, listing every unknown name, so a
+    dataset release with renamed classes cannot silently lose a class.
+    """
+    out: Dict[int, Optional[int]] = {}
+    unknown = []
+    for cat in categories:
+        cls = name_map.get(norm_name(cat.get("name", "")))
+        if cls is None and cat.get("supercategory"):
+            cls = name_map.get(norm_name(cat["supercategory"]))
+        if cls is None and strict:
+            unknown.append(cat.get("name"))
+        out[int(cat["id"])] = cls
+    if unknown:
+        raise ValueError(
+            f"unknown categories {sorted(unknown)}; add them to ABO_NAME_MAP in "
+            "training/archipelago_data.py (mapped to one of " + ", ".join(CLASS_NAMES) + ")"
+        )
+    return out
+
+
+def split_from_name(path: Path) -> Optional[str]:
+    """A split named in an annotation file's name (instances_val2017, train.json...)."""
+    stem = path.stem.lower()
+    for split, words in (("train", ("train",)), ("val", ("val", "valid")), ("test", ("test",))):
+        if any(re.search(rf"(^|[^a-z]){w}", stem) for w in words):
+            return split
+    return None
+
+
+def read_coco_json(
+    path: Path,
+    source: str,
+    name_map: Dict[str, int],
+    strict: bool,
+    resolve: Callable[[str, Path], Optional[Path]],
+    keep_keys: Optional[set] = None,
+) -> Tuple[List[ImageRecord], dict]:
+    """Read one COCO-format annotation file into ImageRecords.
+
+    Images with a crowd annotation of a kept class are dropped: a crowd region
+    holds people (or boats) that are not individually labelled, which would
+    teach "background" for them. Images that cannot be found are counted, not
+    fatal here; the caller decides how many is too many. ``keep_keys`` limits
+    the read to those record keys (a saved selection), skipping the rest unseen.
+    """
+    data = json.loads(Path(path).read_text())
+    catmap = map_categories(data.get("categories", []), name_map, strict)
+    anns: Dict[int, List[dict]] = {}
+    for a in data.get("annotations", []):
+        anns.setdefault(int(a["image_id"]), []).append(a)
+    split = split_from_name(Path(path))
+    records: List[ImageRecord] = []
+    stats = {"images": 0, "missing": 0, "crowd": 0, "boxes": 0, "file": str(path)}
+    for img in data.get("images", []):
+        iid = int(img["id"])
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(img["file_name"]).with_suffix("").as_posix())
+        key = f"{source}_{stem.replace('/', '_')}"
+        if keep_keys is not None and key not in keep_keys:
+            continue
+        w, h = int(img["width"]), int(img["height"])
+        boxes: List[Box] = []
+        crowd = False
+        small_person = False
+        for a in anns.get(iid, []):
+            cls = catmap.get(int(a["category_id"]))
+            if cls is None:
+                continue
+            if a.get("iscrowd"):
+                crowd = True
+                break
+            x, y, bw, bh = (float(v) for v in a["bbox"])
+            # Not clipped to the stated size here: ABOships-PLUS states wrong image
+            # sizes (box-sized), so clipping waits for fix_image_sizes.
+            box = Box(cls, max(0.0, x), max(0.0, y), x + bw, y + bh)
+            if box.x2 - box.x1 < 1 or box.y2 - box.y1 < 1:
+                continue
+            if cls == PERSON and box.area < 0.01 * w * h:
+                small_person = True
+            boxes.append(box)
+        if crowd:
+            stats["crowd"] += 1
+            continue
+        file = resolve(img["file_name"], Path(path).parent)
+        if file is None:
+            stats["missing"] += 1
+            continue
+        records.append(
+            ImageRecord(
+                key=key,
+                source=source,
+                path=file,
+                width=w,
+                height=h,
+                boxes=boxes,
+                split=split,
+                small_person=small_person,
+            )
+        )
+        stats["images"] += 1
+        stats["boxes"] += len(boxes)
+    return records, stats
+
+
+def image_size(path: Path) -> Tuple[int, int]:
+    """(width, height) of a PNG or JPEG from its header, without decoding it."""
+    import struct
+
+    with open(path, "rb") as f:
+        head = f.read(26)
+        if head[:8] == b"\x89PNG\r\n\x1a\n":
+            w, h = struct.unpack(">II", head[16:24])
+            return int(w), int(h)
+        if head[:2] == b"\xff\xd8":
+            f.seek(2)
+            while True:
+                marker = f.read(2)
+                if len(marker) < 2 or marker[0] != 0xFF:
+                    break
+                if marker[1] in (0xD8, 0x01) or 0xD0 <= marker[1] <= 0xD7:
+                    continue
+                (length,) = struct.unpack(">H", f.read(2))
+                if 0xC0 <= marker[1] <= 0xCF and marker[1] not in (0xC4, 0xC8, 0xCC):
+                    _, h, w = struct.unpack(">BHH", f.read(5))
+                    return int(w), int(h)
+                f.seek(length - 2, 1)
+    import cv2  # anything else: decode it
+
+    img = cv2.imread(str(path))
+    if img is None:
+        raise ValueError(f"cannot read image {path}")
+    return int(img.shape[1]), int(img.shape[0])
+
+
+def fix_image_sizes(records: Sequence[ImageRecord]) -> int:
+    """Take each image's size from the file, clip its boxes to it, drop slivers.
+
+    ABOships-PLUS's annotation files state wrong sizes (each image's "width" and
+    "height" are box-sized, while the frames are 1280x720), and YOLO labels are
+    normalised by the size, so the file is the only trustworthy source.
+    Returns how many records had a wrong size.
+    """
+    fixed = 0
+    for r in records:
+        w, h = image_size(r.path)
+        if (w, h) != (r.width, r.height):
+            fixed += 1
+            r.width, r.height = w, h
+        kept = []
+        for b in r.boxes:
+            b.x1, b.y1 = max(0.0, b.x1), max(0.0, b.y1)
+            b.x2, b.y2 = min(float(w), b.x2), min(float(h), b.y2)
+            if b.x2 - b.x1 >= 1 and b.y2 - b.y1 >= 1:
+                kept.append(b)
+        r.boxes = kept
+    return fixed
+
+
+def image_resolver(roots: Sequence[Path]) -> Callable[[str, Path], Optional[Path]]:
+    """Find an image named in an annotation file.
+
+    Tries the name relative to the annotation file's folder (and its parent and
+    images/ subfolder), then relative to each root, then by base name anywhere
+    under the roots. The base-name index is built once, on first need.
+    """
+    index: Dict[str, List[Path]] = {}
+
+    def build() -> None:
+        for root in roots:
+            for p in Path(root).rglob("*"):
+                if p.suffix.lower() in IMAGE_EXTS and p.is_file():
+                    index.setdefault(p.name, []).append(p)
+
+    def resolve(file_name: str, ann_dir: Path) -> Optional[Path]:
+        rel = Path(file_name)
+        for base in [
+            ann_dir,
+            ann_dir.parent,
+            ann_dir / "images",
+            ann_dir.parent / "images",
+            *roots,
+        ]:
+            cand = Path(base) / rel
+            if cand.is_file():
+                return cand
+        if not index:
+            build()
+        hits = index.get(rel.name, [])
+        if len(hits) == 1:
+            return hits[0]
+        for hit in hits:  # several with that name: the one whose path ends with it
+            if hit.as_posix().endswith(rel.as_posix()):
+                return hit
+        return None
+
+    return resolve
+
+
+def is_coco_json(path: Path) -> bool:
+    """Whether ``path`` is a COCO-format annotation file (images, annotations, categories)."""
+    try:
+        with open(path, "rb") as f:
+            head = f.read(4096).decode("utf-8", "ignore")
+    except OSError:
+        return False
+    if not any(k in head for k in ('"images"', '"annotations"', '"categories"')):
+        return False
+    try:
+        data = json.loads(Path(path).read_text())
+    except (ValueError, OSError):
+        return False
+    return isinstance(data, dict) and {"images", "annotations", "categories"} <= set(data)
+
+
+def find_coco_jsons(root: Path) -> List[Path]:
+    """Every COCO-format annotation file under ``root``."""
+    return [p for p in sorted(Path(root).rglob("*.json")) if is_coco_json(p)]
+
+
+# ── choosing the COCO images ───────────────────────────────────────────────────
+def select_coco(
+    records: Sequence[ImageRecord], person_images: int, seed: int, small_person_share: float = 0.5
+) -> List[ImageRecord]:
+    """Every COCO image with a boat, plus ``person_images`` with people.
+
+    Half of the person images (``small_person_share``) are drawn from those
+    holding a person under 1% of the frame: a person in the water seen from a
+    boat is small, and COCO is dominated by large, near people.
+    """
+    rng = random.Random(seed)
+    boats = [r for r in records if any(b.cls == BOAT for b in r.boxes)]
+    has_boat = {id(r) for r in boats}
+    people = [r for r in records if id(r) not in has_boat and any(b.cls == PERSON for b in r.boxes)]
+    people.sort(key=lambda r: r.key)
+    rng.shuffle(people)
+    n_small = int(round(person_images * small_person_share))
+    small = [r for r in people if r.small_person][:n_small]
+    chosen = set(id(r) for r in small)
+    rest = [r for r in people if id(r) not in chosen][: max(0, person_images - len(small))]
+    return sorted(boats + small + rest, key=lambda r: r.key)
+
+
+# ── splits ─────────────────────────────────────────────────────────────────────
+_FRAME_SUFFIX = re.compile(r"[_\-. ]*\d+$")
+
+
+def sequence_key(name: str) -> str:
+    """The video a frame came from: its name without the trailing frame number."""
+    stem = Path(name).stem
+    return _FRAME_SUFFIX.sub("", stem) or stem
+
+
+def _bucket(text: str, seed: int) -> float:
+    digest = hashlib.sha1(f"{seed}:{text}".encode()).hexdigest()
+    return int(digest[:8], 16) / 0xFFFFFFFF
+
+
+def assign_splits(
+    records: Sequence[ImageRecord],
+    ratios: Tuple[float, float] = (0.70, 0.15),
+    seed: int = 0,
+    min_groups: int = 20,
+    block: int = 40,
+) -> None:
+    """Give every record without a split one, keeping each video in one split.
+
+    ABOships-PLUS frames are 15 s apart from whole-day videos: neighbours look
+    alike, so a frame-level random split would put near-copies of test frames in
+    training and overstate accuracy. Frames are grouped by video (name minus
+    frame number). If names carry no usable video id (fewer than
+    ``min_groups`` groups), runs of ``block`` consecutive frames (10 min at one
+    frame per 15 s) are grouped instead. Each group goes to train/val/test by a
+    stable hash, so re-running gives the same split.
+    """
+    todo = [r for r in records if r.split is None]
+    groups = {sequence_key(r.path.name) for r in todo}
+    if len(groups) >= min_groups:
+        for r in todo:
+            r.group = sequence_key(r.path.name)
+    else:
+        for i, r in enumerate(sorted(todo, key=lambda r: r.path.name)):
+            r.group = f"block{i // block}"
+    train, val = ratios
+    for r in todo:
+        b = _bucket(f"{r.source}:{r.group}", seed)
+        r.split = "train" if b < train else "val" if b < train + val else "test"
+
+
+def split_coco_val(records: Sequence[ImageRecord], seed: int = 0) -> None:
+    """COCO's own val2017 images: half to val, half to test, by a stable hash."""
+    for r in records:
+        if r.split == "val":
+            r.split = "val" if _bucket(r.key, seed) < 0.5 else "test"
+
+
+# ── writing the YOLO dataset ───────────────────────────────────────────────────
+def yolo_lines(boxes: Iterable[Box], width: int, height: int) -> List[str]:
+    """YOLO label lines: class cx cy w h, normalised to the image size."""
+    lines = []
+    for b in boxes:
+        x1, y1 = max(0.0, b.x1), max(0.0, b.y1)
+        x2, y2 = min(float(width), b.x2), min(float(height), b.y2)
+        if x2 - x1 < 1 or y2 - y1 < 1:
+            continue
+        lines.append(
+            f"{b.cls} {(x1 + x2) / 2 / width:.6f} {(y1 + y2) / 2 / height:.6f} "
+            f"{(x2 - x1) / width:.6f} {(y2 - y1) / height:.6f}"
+        )
+    return lines
+
+
+def _place(src: Path, dest: Path, copy: bool) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_symlink() or dest.exists():
+        dest.unlink()
+    if copy:
+        shutil.copy2(src, dest)
+    else:
+        os.symlink(Path(src).resolve(), dest)
+
+
+def write_dataset(records: Sequence[ImageRecord], out: Path, copy: bool = False) -> dict:
+    """Write images/, labels/, manifest.json and data.yaml under ``out``.
+
+    Images are symlinked (or copied with ``copy``). The manifest keeps every
+    image's original boxes, so harmonising can be re-run from scratch.
+    """
+    out = Path(out)
+    seen: Dict[str, int] = {}
+    entries = []
+    for r in records:
+        key = r.key
+        if key in seen:  # two sources or folders with one file name
+            seen[key] += 1
+            key = f"{key}_{seen[r.key]}"
+        else:
+            seen[key] = 0
+        ext = r.path.suffix.lower() or ".jpg"
+        img = out / "images" / r.split / f"{key}{ext}"
+        _place(r.path, img, copy)
+        lbl = out / "labels" / r.split / f"{key}.txt"
+        lbl.parent.mkdir(parents=True, exist_ok=True)
+        lbl.write_text(
+            "\n".join(yolo_lines(r.boxes, r.width, r.height)) + ("\n" if r.boxes else "")
+        )
+        entries.append(
+            {
+                "key": key,
+                "source": r.source,
+                "split": r.split,
+                "group": r.group,
+                "image": img.relative_to(out).as_posix(),
+                "original": str(Path(r.path).absolute()),
+                "width": r.width,
+                "height": r.height,
+                "boxes": [
+                    [b.cls, round(b.x1, 2), round(b.y1, 2), round(b.x2, 2), round(b.y2, 2)]
+                    for b in r.boxes
+                ],
+            }
+        )
+    manifest = {"classes": CLASS_NAMES, "copy": copy, "images": entries}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    write_data_yaml(out, train="images/train")
+    return manifest
+
+
+def write_data_yaml(
+    out: Path,
+    train: str,
+    name: str = "data.yaml",
+    val: str = "images/val",
+    test: str = "images/test",
+) -> Path:
+    import yaml
+
+    path = Path(out) / name
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "path": str(Path(out).resolve()),
+                "train": train,
+                "val": val,
+                "test": test,
+                "names": {i: n for i, n in enumerate(CLASS_NAMES)},
+            },
+            sort_keys=False,
+        )
+    )
+    return path
+
+
+def load_manifest(out: Path) -> dict:
+    manifest = json.loads((Path(out) / "manifest.json").read_text())
+    if manifest.get("classes") != CLASS_NAMES:
+        raise SystemExit(
+            f"{out}/manifest.json was written for classes "
+            f"{manifest.get('classes')}, not {CLASS_NAMES}; run prepare again"
+        )
+    return manifest
+
+
+def entry_boxes(entry: dict) -> List[Box]:
+    return [Box(int(c), x1, y1, x2, y2) for c, x1, y1, x2, y2 in entry["boxes"]]
+
+
+def label_file(out: Path, entry: dict) -> Path:
+    return Path(out) / "labels" / entry["split"] / f"{entry['key']}.txt"
+
+
+def image_file(out: Path, entry: dict) -> Path:
+    return Path(out) / entry["image"]
+
+
+REPEAT_TAG = "__rep"
+
+
+def clear_repeats(out: Path) -> int:
+    """Remove the extra training copies make_repeats wrote; returns how many."""
+    n = 0
+    for sub in ("images", "labels"):
+        for p in (Path(out) / sub / "train").glob(f"*{REPEAT_TAG}*"):
+            p.unlink()
+            n += sub == "images"
+    return n
+
+
+def restore(out: Path, manifest: dict) -> None:
+    """Put every label and image back as prepare wrote it.
+
+    Harmonising and repeat sampling both start from here, so either can be
+    re-run with other settings without preparing the dataset again.
+    """
+    clear_repeats(out)
+    for e in manifest["images"]:
+        lbl = label_file(out, e)
+        lines = yolo_lines(entry_boxes(e), e["width"], e["height"])
+        lbl.write_text("\n".join(lines) + ("\n" if lines else ""))
+        img = image_file(out, e)
+        if img.is_symlink() and manifest.get("copy") is False:
+            continue
+        if img.exists() and not img.is_symlink() and manifest.get("copy"):
+            if img.stat().st_mtime <= Path(e["original"]).stat().st_mtime:
+                continue
+        _place(Path(e["original"]), img, bool(manifest.get("copy")))
+
+
+def label_classes(path: Path) -> List[int]:
+    """The class ids in a YOLO label file."""
+    if not path.is_file():
+        return []
+    return [int(line.split()[0]) for line in path.read_text().splitlines() if line.strip()]
+
+
+def make_repeats(out: Path, manifest: dict, counts: Dict[str, int]) -> int:
+    """Add ``counts[key] - 1`` extra copies of each training image (and its label).
+
+    The copies are symlinks named <key>__rep<k>, so every trainer sees them as
+    ordinary images; clear_repeats removes them. Returns how many were added.
+    """
+    added = 0
+    for e in manifest["images"]:
+        if e["split"] != "train":
+            continue
+        img, lbl = image_file(out, e), label_file(out, e)
+        target = img.resolve()
+        for k in range(1, counts.get(e["key"], 1)):
+            rep = img.with_name(f"{e['key']}{REPEAT_TAG}{k}{img.suffix}")
+            if rep.is_symlink() or rep.exists():
+                rep.unlink()
+            os.symlink(target, rep)
+            shutil.copyfile(lbl, lbl.with_name(f"{e['key']}{REPEAT_TAG}{k}.txt"))
+            added += 1
+    return added
+
+
+def class_counts(entries: Iterable[dict]) -> Dict[str, Dict[str, int]]:
+    """Boxes per class, per split and source, for the summary prepare prints."""
+    out: Dict[str, Dict[str, int]] = {}
+    for e in entries:
+        row = out.setdefault(
+            f"{e['split']}/{e['source']}", {"images": 0, **{n: 0 for n in CLASS_NAMES}}
+        )
+        row["images"] += 1
+        for b in e["boxes"]:
+            row[CLASS_NAMES[int(b[0])]] += 1
+    return out
+
+
+# ── harmonising the two sources with teachers ─────────────────────────────────
+@dataclass
+class Bands:
+    """Teacher-confidence bands: >= hi is a label, >= lo is painted out."""
+
+    hi: float = 0.60
+    lo: float = 0.25
+    match_iou: float = 0.50  # a teacher box IS a labelled box above this IoU
+    novel_iou: float = 0.30  # a teacher box is NEW below this IoU with every label
+    subtype_conf: float = 0.40  # least confidence to give a COCO boat a type
+    protect: float = 0.10  # never paint over more than this share of a label
+
+
+@dataclass
+class Harmonized:
+    boxes: List[Box]
+    ignore: List[Box]
+    changes: Dict[str, int] = field(default_factory=dict)
+
+
+def _best(box: Box, others: Iterable[Box]) -> Tuple[float, Optional[Box]]:
+    best, hit = 0.0, None
+    for o in others:
+        v = iou(box, o)
+        if v > best:
+            best, hit = v, o
+    return best, hit
+
+
+def harmonize(
+    gt: Sequence[Box],
+    source: str,
+    coco_teacher: Sequence[Det] = (),
+    abo_teacher: Sequence[Det] = (),
+    bands: Bands = Bands(),
+) -> Harmonized:
+    """Reconcile one image's labels with what the teachers see.
+
+    ``coco_teacher`` detections use the unified ids (person → PERSON, boat →
+    BOAT); ``abo_teacher`` ones use BOAT/SAILBOAT/SHIP/BUOY. Human labels are
+    never removed; they only gain a type (COCO boats) or neighbours (new boxes).
+
+    ABOships image (no person labels, no boats under 16x16 px):
+      * a teacher person ≥ hi becomes a label, lo..hi is painted out;
+      * a vessel or buoy no label covers: an ABOships-teacher one ≥ hi becomes a
+        label with its type; otherwise, ≥ lo from either teacher, painted out
+        (most are small distant boats whose type is unknown).
+    COCO image (people labelled; boats untyped; no buoys):
+      * each boat takes the type of the ABOships-teacher vessel covering it
+        (IoU ≥ match_iou, conf ≥ subtype_conf), else stays "boat";
+      * an ABOships-teacher buoy ≥ hi becomes a label, lo..hi is painted out;
+      * a teacher person no label covers, ≥ lo, is painted out, not labelled:
+        COCO's people are human-labelled, so a miss there is more likely a
+        teacher error than a missing label.
+    A region is painted out only if that hides at most ``protect`` of any label,
+    so painting never erases a labelled object (a person on a labelled boat is
+    left alone).
+    """
+    b = bands
+    boxes = [Box(x.cls, x.x1, x.y1, x.x2, x.y2) for x in gt]
+    ignore: List[Box] = []
+    changes: Dict[str, int] = {}
+
+    def bump(k: str) -> None:
+        changes[k] = changes.get(k, 0) + 1
+
+    def is_new(d: Box, pool: Sequence[Box]) -> bool:
+        return _best(d, pool)[0] < b.novel_iou
+
+    if source == "coco":
+        typed = [d for d in abo_teacher if d.cls in VESSELS and d.conf >= b.subtype_conf]
+        for box in boxes:
+            if box.cls != BOAT:
+                continue
+            v, hit = _best(box, typed)
+            if hit is not None and v >= b.match_iou and hit.cls != BOAT:
+                box.cls = hit.cls
+                bump(f"coco boat → {CLASS_NAMES[hit.cls]}")
+        candidates = [(d, "abo") for d in abo_teacher if d.cls == BUOY]
+        people = [d for d in coco_teacher if d.cls == PERSON]
+        for d, _ in sorted(candidates, key=lambda x: -x[0].conf):
+            if not is_new(d, boxes):
+                continue
+            if d.conf >= b.hi:
+                boxes.append(Box(BUOY, d.x1, d.y1, d.x2, d.y2))
+                bump("added buoy")
+            elif d.conf >= b.lo:
+                ignore.append(d)
+        for d in people:
+            if d.conf >= b.lo and is_new(d, [x for x in boxes if x.cls == PERSON]):
+                ignore.append(d)
+    elif source == "abo":
+        for d in sorted((d for d in coco_teacher if d.cls == PERSON), key=lambda d: -d.conf):
+            if not is_new(d, [x for x in boxes if x.cls == PERSON]):
+                continue
+            if d.conf >= b.hi:
+                boxes.append(Box(PERSON, d.x1, d.y1, d.x2, d.y2))
+                bump("added person")
+            elif d.conf >= b.lo:
+                ignore.append(d)
+        objects = [(d, True) for d in abo_teacher if d.cls in VESSELS + (BUOY,)] + [
+            (d, False) for d in coco_teacher if d.cls == BOAT
+        ]
+        for d, typed_teacher in sorted(objects, key=lambda x: -x[0].conf):
+            pool = [x for x in boxes if x.cls != PERSON]
+            if not is_new(d, pool):
+                continue
+            if typed_teacher and d.conf >= b.hi:
+                boxes.append(Box(d.cls, d.x1, d.y1, d.x2, d.y2))
+                bump(f"added {CLASS_NAMES[d.cls]}")
+            elif d.conf >= b.lo:
+                ignore.append(d)
+    else:
+        raise ValueError(f"unknown source {source!r}")
+
+    kept: List[Box] = []
+    for r in ignore:
+        if any(ioa(lbl, r) > b.protect for lbl in boxes):
+            bump("ignore skipped (covers a label)")
+            continue
+        if any(iou(r, k) >= b.match_iou for k in kept):
+            continue
+        kept.append(Box(r.cls, r.x1, r.y1, r.x2, r.y2))
+    if kept:
+        changes["painted out"] = len(kept)
+    return Harmonized(boxes=boxes, ignore=kept, changes=changes)
+
+
+def paint_out(image, regions: Sequence[Box], pad: float = 0.15):
+    """Inpaint ``regions`` (each grown by ``pad`` of its size) so the object is gone.
+
+    Returns a new image; the input is not modified. Inpainting fills from the
+    surrounding sea and sky, so the result is neither the object nor a visible
+    patch the model could learn to look for.
+    """
+    import cv2
+    import numpy as np
+
+    out = image.copy()
+    if not regions:
+        return out
+    h, w = out.shape[:2]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    for r in regions:
+        gx, gy = (r.x2 - r.x1) * pad, (r.y2 - r.y1) * pad
+        x1, y1 = max(0, int(math.floor(r.x1 - gx))), max(0, int(math.floor(r.y1 - gy)))
+        x2, y2 = min(w, int(math.ceil(r.x2 + gx))), min(h, int(math.ceil(r.y2 + gy)))
+        mask[y1:y2, x1:x2] = 255
+    return cv2.inpaint(out, mask, 5, cv2.INPAINT_TELEA)
+
+
+# ── repeat-factor sampling ─────────────────────────────────────────────────────
+def repeat_factors(
+    image_classes: Dict[str, Sequence[int]], threshold: float = 0.30, max_repeat: float = 4.0
+) -> Dict[str, float]:
+    """How often each training image should be seen per epoch (LVIS-style RFS).
+
+    A class in fewer than ``threshold`` of the images gets r = sqrt(threshold /
+    share); an image takes the largest r of its classes, capped at
+    ``max_repeat``. An image with no labels keeps 1.
+    """
+    n = max(1, len(image_classes))
+    share: Dict[int, float] = {}
+    for classes in image_classes.values():
+        for c in set(classes):
+            share[c] = share.get(c, 0) + 1
+    r_cls = {c: max(1.0, math.sqrt(threshold / (k / n))) for c, k in share.items()}
+    return {
+        key: min(max_repeat, max([r_cls[c] for c in set(classes)], default=1.0))
+        for key, classes in image_classes.items()
+    }
+
+
+def repeat_counts(factors: Dict[str, float], seed: int = 0) -> Dict[str, int]:
+    """Whole copies per image: the integer part, plus one more with the fraction's odds."""
+    rng = random.Random(seed)
+    out = {}
+    for key in sorted(factors):
+        f = factors[key]
+        out[key] = int(f) + (1 if rng.random() < f - int(f) else 0)
+    return out
+
+
+# ── evaluation ─────────────────────────────────────────────────────────────────
+# Canonical label (vision-service classmap) → the group a comparison scores.
+GROUP_OF = {
+    "person": "person",
+    "vessel": "vessel",
+    "boat": "vessel",
+    "sailboat": "vessel",
+    "ship": "vessel",
+    "kayak": "vessel",
+    "speedboat": "vessel",
+    "warship": "vessel",
+    "buoy": "buoy",
+}
+# What each source actually labels: only these groups are scored on its images.
+# A model is not penalised for, say, people it finds on ABOships images, which
+# label no people.
+SOURCE_GROUPS = {"abo": ("vessel", "buoy"), "coco": ("person", "vessel")}
+
+
+@dataclass
+class Pred:
+    label: str  # canonical label
+    conf: float
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+def _ap(scored: List[Tuple[float, bool]], n_gt: int) -> float:
+    """Area under the all-point interpolated precision/recall curve."""
+    if n_gt == 0:
+        return float("nan")
+    scored = sorted(scored, key=lambda s: -s[0])
+    tp = fp = 0
+    prec, rec = [], []
+    for _, ok in scored:
+        tp, fp = tp + ok, fp + (not ok)
+        prec.append(tp / (tp + fp))
+        rec.append(tp / n_gt)
+    ap, best = 0.0, 0.0
+    for i in range(len(prec) - 1, -1, -1):  # precision envelope, right to left
+        best = max(best, prec[i])
+        prev = rec[i - 1] if i else 0.0
+        ap += (rec[i] - prev) * best
+    return ap
+
+
+def evaluate(
+    gt: Dict[str, Tuple[str, Sequence[Box]]],
+    preds: Dict[str, Sequence[Pred]],
+    conf: float = 0.35,
+    iou_thr: float = 0.5,
+    small_px: float = 32 * 32,
+) -> Dict[str, Dict[str, float]]:
+    """Score one model's predictions against the labels, per source and group.
+
+    ``gt``: image key → (source, labelled boxes in unified class ids).
+    ``preds``: image key → predictions with canonical labels, in pixels.
+    Within a group, matching ignores the finer type (a "ship" found as a "boat"
+    still counts), so models with different class sets compare fairly; for the
+    vessel group, ``type_acc`` then reports how often the type was right.
+    Returns, per "source/group": n_gt, ap50, precision and recall at ``conf``,
+    recall on small objects (area < ``small_px``), and type_acc.
+    """
+    results: Dict[str, Dict[str, float]] = {}
+    for source, groups in SOURCE_GROUPS.items():
+        keys = [k for k, (s, _) in gt.items() if s == source]
+        for group in groups:
+            n_gt = n_small = 0
+            scored: List[Tuple[float, bool]] = []
+            tp = fp = small_hit = typed = typed_ok = 0
+            for k in keys:
+                gts = [x for x in gt[k][1] if GROUP_OF.get(CLASS_NAMES[x.cls]) == group]
+                n_gt += len(gts)
+                n_small += sum(1 for x in gts if x.area < small_px)
+                ps = sorted(
+                    (p for p in preds.get(k, ()) if GROUP_OF.get(p.label) == group),
+                    key=lambda p: -p.conf,
+                )
+                used = set()
+                used_at = set()
+                for p in ps:
+                    pb = Box(0, p.x1, p.y1, p.x2, p.y2)
+                    best, j = 0.0, -1
+                    for i, g in enumerate(gts):
+                        if i not in used:
+                            v = iou(pb, g)
+                            if v > best:
+                                best, j = v, i
+                    ok = best >= iou_thr
+                    if ok:
+                        used.add(j)
+                    scored.append((p.conf, ok))
+                    if p.conf >= conf:
+                        # the operating point: a separate greedy match at this threshold
+                        b2, j2 = 0.0, -1
+                        for i, g in enumerate(gts):
+                            if i not in used_at:
+                                v = iou(pb, g)
+                                if v > b2:
+                                    b2, j2 = v, i
+                        if b2 >= iou_thr:
+                            used_at.add(j2)
+                            tp += 1
+                            g = gts[j2]
+                            if g.area < small_px:
+                                small_hit += 1
+                            if group == "vessel" and p.label in ("boat", "sailboat", "ship"):
+                                typed += 1
+                                typed_ok += p.label == CLASS_NAMES[g.cls]
+                        else:
+                            fp += 1
+            results[f"{source}/{group}"] = {
+                "n_gt": n_gt,
+                "ap50": _ap(scored, n_gt),
+                "precision": tp / (tp + fp) if tp + fp else float("nan"),
+                "recall": tp / n_gt if n_gt else float("nan"),
+                "small_recall": small_hit / n_small if n_small else float("nan"),
+                "type_acc": typed_ok / typed if typed else float("nan"),
+            }
+    return results

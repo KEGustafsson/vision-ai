@@ -22,10 +22,15 @@ services:
     restart: unless-stopped
     environment:
       VISION_MODE: cpu
+      # Detection model and its weights: coco/yolo11n.pt by default, or
+      # archipelago/archipelago.pt with the mount below (docs/training-archipelago.md).
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-coco}
+      VISION_MODEL_PT: ${VISION_MODEL_PT:-yolo11n.pt}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL:?set VISION_CAMERA_AFT_URL in .env}
     # volumes:
     #   - ./config:/opt/vision-service/config:ro
+    #   - ./archipelago.pt:/opt/vision-service/models/archipelago.pt:ro
     ports:
       - "127.0.0.1:7000:7000"
     logging:
