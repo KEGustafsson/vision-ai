@@ -57,6 +57,10 @@ import archipelago_data as ad  # noqa: E402
 COCO_ANN_URL = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
 COCO_IMG_URL = "http://images.cocodataset.org/{split}/{file}"
 COCO_SETS = (("train2017", "train"), ("val2017", "val"))
+# Images per model.predict call. Recent Ultralytics runs a list of paths as ONE
+# batch (it ignores batch=), so this is the GPU batch: 8 YOLO11x images at 1280
+# take ~3 GB. Older releases ran a list one image at a time; 8 is fine there too.
+PREDICT_BATCH = 8
 
 
 def _classmap():
@@ -419,8 +423,8 @@ def _teacher_map(model, wanted: Dict[str, int]) -> Dict[int, int]:
 
 def _predict(model, paths: List[str], cls_map: Dict[int, int], args) -> Dict[str, List[ad.Det]]:
     out: Dict[str, List[ad.Det]] = {}
-    for i in range(0, len(paths), 256):
-        chunk = paths[i : i + 256]
+    for i in range(0, len(paths), PREDICT_BATCH):
+        chunk = paths[i : i + PREDICT_BATCH]
         for path, res in zip(
             chunk,
             model.predict(
@@ -440,7 +444,9 @@ def _predict(model, paths: List[str], cls_map: Dict[int, int], args) -> Dict[str
                 if int(k) in cls_map:
                     dets.append(ad.Det(cls_map[int(k)], x1, y1, x2, y2, conf=float(c)))
             out[path] = dets
-        print(f"  {min(i + 256, len(paths))}/{len(paths)}")
+        done = min(i + PREDICT_BATCH, len(paths))
+        if done % 512 == 0 or done == len(paths):
+            print(f"  {done}/{len(paths)}")
     return out
 
 
@@ -570,8 +576,8 @@ def cmd_evaluate(args) -> None:
             )
         model = _yolo(weights)
         preds: Dict[str, List[ad.Pred]] = {}
-        for i in range(0, len(paths), 256):
-            chunk = paths[i : i + 256]
+        for i in range(0, len(paths), PREDICT_BATCH):
+            chunk = paths[i : i + PREDICT_BATCH]
             for path, res in zip(
                 chunk,
                 model.predict(
