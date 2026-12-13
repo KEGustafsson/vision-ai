@@ -28,5 +28,25 @@ AutoBatch on a 6 GB RTX 2060 (batch 10 for the teacher, 14 for the model).
 man-overboard check the doc makes a precondition for use. The vessel and buoy
 gains do not make up for it. Keep `detector.model: coco` on the boat.
 
-Files here: `evaluation_test.json` (the full report), `harmonize_report.json`
+## Compared with forward-watch (test split, imgsz 640, conf 0.35)
+
+forward-watch's published ONNX is fixed at 640×640, so all three models were
+run at 640 for this table. The ONNX was evaluated in its stock layout, as
+downloaded on 2026-12-13 (sha256 `fe4d5857e28e15b4edb6c1cf24678f770d54e6de9f32ec7918c3c68508ff6a8a`).
+Values are recall, with small-object recall in brackets.
+
+| Row | coco (yolo11n) | archipelago v1 | forward-watch (yolov8n) |
+|---|---|---|---|
+| coco/person | **0.620** (0.264) | 0.585 (0.253) | 0.000: no person class |
+| abo/vessel | 0.216 (0.077) | **0.699** (0.502) | 0.110 (0.009) |
+| abo/buoy | 0.000 | **0.617** (0.563) | 0.000 |
+| coco/vessel | 0.255 (0.040) | **0.326** (0.100) | 0.170 (0.020), precision 0.077 |
+
+forward-watch's debris and log classes are not scored (neither dataset labels
+them); its kayak class counts as a vessel. Its training footage differs from
+ABOships-PLUS, so this measures it on Finnish-archipelago footage, not on
+its own domain.
+
+Files here: `evaluation_test.json` (the full report at 768),
+`evaluation_test_640_3models.json` (the three-model report at 640), `harmonize_report.json`
 (what the teachers added and painted out), `results.csv` (training curve).
