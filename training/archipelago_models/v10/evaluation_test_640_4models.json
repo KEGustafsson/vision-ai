@@ -1,0 +1,138 @@
+{
+ "coco=yolo11n.pt": {
+  "abo/vessel": {
+   "n_gt": 4644,
+   "ap50": 0.1896782216967368,
+   "precision": 0.3623240707325875,
+   "recall": 0.21619293712316967,
+   "small_recall": 0.07679738562091504,
+   "type_acc": NaN
+  },
+  "abo/buoy": {
+   "n_gt": 371,
+   "ap50": 0.0,
+   "precision": NaN,
+   "recall": 0.0,
+   "small_recall": 0.0,
+   "type_acc": NaN
+  },
+  "coco/person": {
+   "n_gt": 1106,
+   "ap50": 0.7692296871886123,
+   "precision": 0.894393741851369,
+   "recall": 0.620253164556962,
+   "small_recall": 0.26420454545454547,
+   "type_acc": NaN
+  },
+  "coco/vessel": {
+   "n_gt": 141,
+   "ap50": 0.3768169877215568,
+   "precision": 0.7058823529411765,
+   "recall": 0.2553191489361702,
+   "small_recall": 0.04,
+   "type_acc": NaN
+  }
+ },
+ "archipelago-v1=runs/archipelago/weights/best.pt": {
+  "abo/vessel": {
+   "n_gt": 4644,
+   "ap50": 0.754756099006511,
+   "precision": 0.7526657394529439,
+   "recall": 0.6991817398794143,
+   "small_recall": 0.5016339869281046,
+   "type_acc": 0.9571912534647367
+  },
+  "abo/buoy": {
+   "n_gt": 371,
+   "ap50": 0.7128201684814622,
+   "precision": 0.7979094076655052,
+   "recall": 0.6172506738544474,
+   "small_recall": 0.5627240143369175,
+   "type_acc": NaN
+  },
+  "coco/person": {
+   "n_gt": 1106,
+   "ap50": 0.7100668862315929,
+   "precision": 0.8468586387434555,
+   "recall": 0.5849909584086799,
+   "small_recall": 0.2528409090909091,
+   "type_acc": NaN
+  },
+  "coco/vessel": {
+   "n_gt": 141,
+   "ap50": 0.3902845930960485,
+   "precision": 0.7540983606557377,
+   "recall": 0.3262411347517731,
+   "small_recall": 0.1,
+   "type_acc": 0.8260869565217391
+  }
+ },
+ "archipelago-v10=runs/archipelago_v10/weights/best.pt": {
+  "abo/vessel": {
+   "n_gt": 4644,
+   "ap50": 0.7466158640997361,
+   "precision": 0.7441647597254004,
+   "recall": 0.7002583979328165,
+   "small_recall": 0.48937908496732024,
+   "type_acc": 0.9584870848708487
+  },
+  "abo/buoy": {
+   "n_gt": 371,
+   "ap50": 0.7138294598402454,
+   "precision": 0.7546583850931677,
+   "recall": 0.6549865229110512,
+   "small_recall": 0.6093189964157706,
+   "type_acc": NaN
+  },
+  "coco/person": {
+   "n_gt": 1106,
+   "ap50": 0.7496461957618606,
+   "precision": 0.8284371327849589,
+   "recall": 0.6374321880650995,
+   "small_recall": 0.3125,
+   "type_acc": NaN
+  },
+  "coco/vessel": {
+   "n_gt": 141,
+   "ap50": 0.4222165490914803,
+   "precision": 0.7121212121212122,
+   "recall": 0.3333333333333333,
+   "small_recall": 0.08,
+   "type_acc": 0.9148936170212766
+  }
+ },
+ "forward-watch=downloads/forward-watch/forward-watch.onnx": {
+  "abo/vessel": {
+   "n_gt": 4644,
+   "ap50": 0.14058288862333768,
+   "precision": 0.5151821862348178,
+   "recall": 0.10960378983634797,
+   "small_recall": 0.008986928104575163,
+   "type_acc": NaN
+  },
+  "abo/buoy": {
+   "n_gt": 371,
+   "ap50": 0.0,
+   "precision": NaN,
+   "recall": 0.0,
+   "small_recall": 0.0,
+   "type_acc": NaN
+  },
+  "coco/person": {
+   "n_gt": 1106,
+   "ap50": 0.0,
+   "precision": NaN,
+   "recall": 0.0,
+   "small_recall": 0.0,
+   "type_acc": NaN
+  },
+  "coco/vessel": {
+   "n_gt": 141,
+   "ap50": 0.04541219481233137,
+   "precision": 0.07717041800643087,
+   "recall": 0.1702127659574468,
+   "small_recall": 0.02,
+   "type_acc": NaN
+  }
+ }
+}

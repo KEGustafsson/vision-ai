@@ -1,7 +1,10 @@
 # archipelago v1 — FAILED the person check, do not deploy
 
-The model committed at `vision-service/deepstream/archipelago.onnx` and
-`vision-service/models/archipelago.pt` with this note. It is the first full run
+> **Replaced by [v10](../v10/README.md).** The files at those paths are now
+> v10's. v1's weights remain in git history: commit `1668ba5`.
+
+The model first committed at `vision-service/deepstream/archipelago.onnx` and
+`vision-service/models/archipelago.pt`, with this note. It is the first full run
 of `training/train_archipelago.py` with the defaults in
 [docs/training-archipelago.md](../../../docs/training-archipelago.md), with
 AutoBatch on a 6 GB RTX 2060 (batch 10 for the teacher, 14 for the model).
