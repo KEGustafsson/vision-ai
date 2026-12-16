@@ -125,6 +125,65 @@ To try the whole pipeline on a laptop first (any CPU, ~10 minutes, a useless
 model): add `--limit 200 --epochs 2 --teacher-epochs 2 --imgsz 320
 --coco-teacher yolo11n.pt --device cpu` to `all`.
 
+### The committed model (v10)
+
+The defaults above give v1, which finds fewer people than the `coco` model. The
+model in this repository (v10) changes two things. It uses 8,000 COCO pictures
+with people instead of 4,000, and it fine-tunes more gently: SGD at learning
+rate 0.002, where Ultralytics' automatic choice is 0.01.
+
+```bash
+python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
+    --reselect --person-images 8000 --optimizer SGD --lr0 0.002
+```
+
+`--reselect` picks the COCO pictures with the seed instead of taking the
+recipe's. The val/test pictures come out the same, so the test scores stay
+comparable. The optimizer settings apply to the model only; the ABOships
+teacher keeps the defaults.
+
+`train` also takes two more options:
+
+- `--freeze N` keeps the first N layers fixed.
+- `--distill WEIGHTS` distils features from a larger COCO model.
+
+In the trials, both kept people but lost small, distant boats. The trials and
+v10's full evaluation are in
+[training/archipelago_models/v10/](../training/archipelago_models/v10/README.md).
+
+## Optional extra sources: people in the water
+
+COCO's people are mostly on land and near; neither base source shows a person
+in the water. `fetch-coco --water-scenes` (or `all --water-scenes`) draws the
+4,000 COCO training people images from pictures at the water instead: those two
+or more of whose five captions say sea, beach, surf, swim, paddle, lake, river,
+pier and the like (about 4,600 such pictures without a boat; still half with a
+small person, as far as there are: about 1,960). The val/test images stay the
+recipe's, so models still compare on the same COCO test pictures. Two optional
+sources add people in the water to `prepare` (or `all`):
+
+- **SeaDronesSee** (`--seadronessee DIR`; CC0, so the model stays publishable):
+  drone video of swimmers, boats, jet skis and buoys over Lake Constance and the
+  North Sea ([official site](https://seadronessee.cs.uni-tuebingen.de/); the
+  [Hugging Face copy](https://huggingface.co/datasets/dronefreak/SeaDronesSee),
+  7.4 GB, is the layout read: `hf download dronefreak/SeaDronesSee --repo-type
+  dataset --local-dir DIR`). Only frames flown below 50 m with the camera less
+  than 50° down are kept, the nearest a drone comes to a camera on a boat
+  (`--sds-max-altitude`, `--sds-max-pitch`), and one video frame every 2 s
+  (`--sds-frame-step 60`), since neighbours are near-copies: about 1,200 of
+  10,477 frames. A swimmer is a few dozen pixels in a 4K frame, a few pixels if
+  the frame were shrunk to the training size, so each frame is cut into up to
+  three full-resolution 1280 px crops around its objects (`--sds-crop`,
+  `--sds-max-crops`), written once to `WORK/seadronessee_crops/`. A label cut
+  by a crop's edge to under 60% is painted out. Its train and val splits share
+  videos, so the split is made afresh by video (70/10/20). In `harmonize` its
+  swimmers are kept and people aboard are found as for ABOships; its many
+  unlabelled boats on the horizon are completed as for ABOships too.
+- **LaRS** (`--lars DIR`, its extracted v1.0.0 folder): water-level scenes
+  from many waters with swimmers, paddle boards and buoys. Its val split and 20%
+  of its train scenes are held out as test. **Non-commercial, no sharing: a
+  model trained with it must not be published or put in an image.**
+
 ## Before using it on the boat
 
 `evaluate` prints, for each model, per data source and target group:
@@ -188,6 +247,11 @@ Switch back by removing the lines from `.env`.
   doi:10.5281/zenodo.10469672".
 - **COCO**: annotations CC BY 4.0; the images are Flickr photos under their own
   terms.
+- **SeaDronesSee**: CC0 1.0. Credit is not required but is good practice:
+  "SeaDronesSee, Varga, Kiefer, Messmer, Zell, University of Tübingen, WACV 2022".
+- **LaRS**: CC BY-NC 4.0 plus its terms of use (research, non-commercial, no
+  sharing of images, annotations or metadata). A model trained with it stays
+  private; it cannot be combined with publishing under the AGPL.
 - **Ultralytics** (the training code and YOLO11 weights) is AGPL-3.0, so the
   model you train is too. That is why it is not baked into the published
   images: keep it on your boat, or publish it under the AGPL.

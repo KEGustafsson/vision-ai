@@ -7,13 +7,16 @@ dataset rules live in training/archipelago_data.py.
 
 STEPS (each a subcommand; `all` runs them in order)
 =====
-  fetch-coco  COCO 2017 annotations, then only the images we use (~1 GB, not 19)
+  fetch-coco  COCO 2017 annotations, then only the images we use (~1 GB, not 19);
+              --water-scenes draws the people images from pictures at the water
   prepare     merge ABOships-PLUS and COCO into one YOLO dataset with video-safe
               splits (reads the ABOships-PLUS zip directly, extracting only the
-              images it needs)
+              images it needs); --seadronessee adds swimmers from SeaDronesSee
+              (CC0) as full-resolution crops, --lars adds LaRS (private only)
   teacher     train an ABOships-only model, used to give COCO boats a type
   harmonize   label/paint out what each source leaves unlabelled, with teachers
   train       repeat-factor sampling, then fine-tune YOLO11n from COCO weights
+              (--optimizer/--lr0/--freeze/--distill fine-tune more gently)
   export      DeepStream ONNX + labels, and a .pt for the torch/TensorRT backends
   evaluate    compare models on the test split, per source and target group
 
@@ -135,11 +138,26 @@ def _coco_records(
     return out
 
 
-def _select(recs: Dict[str, List[ad.ImageRecord]], args) -> Dict[str, List[ad.ImageRecord]]:
+def _select(
+    recs: Dict[str, List[ad.ImageRecord]], args, prefer: Optional[set] = None
+) -> Dict[str, List[ad.ImageRecord]]:
     return {
-        "train2017": ad.select_coco(recs["train2017"], args.person_images, args.seed),
+        "train2017": ad.select_coco(
+            recs["train2017"], args.person_images, args.seed, prefer=prefer
+        ),
         "val2017": ad.select_coco(recs["val2017"], args.val_person_images, args.seed),
     }
+
+
+def _water_scenes(coco: Path, zpath: Path) -> set:
+    """Keys of COCO train images whose captions put them at the water."""
+    ann = coco / "annotations" / "captions_train2017.json"
+    if not ann.is_file():
+        with zipfile.ZipFile(zpath) as z:
+            z.extract("annotations/captions_train2017.json", coco)
+    keys = ad.water_scene_keys(json.loads(ann.read_text()))
+    print(f"  {len(keys)} COCO train images at the water, by their captions")
+    return keys
 
 
 def _sha256(path: Path) -> str:
@@ -163,12 +181,19 @@ def cmd_fetch_coco(args) -> None:
         with zipfile.ZipFile(zpath) as z:
             for f, _ in COCO_SETS:
                 z.extract(f"annotations/instances_{f}.json", coco)
-    if args.reselect or not COCO_RECIPE.is_file():
+    water = getattr(args, "water_scenes", False)
+    if args.reselect or water or not COCO_RECIPE.is_file():
         print(
             f"choosing COCO images ({args.person_images} train, {args.val_person_images} val "
             "people images, plus every boat image)"
         )
-        chosen = _select(_coco_records(coco, must_exist=False), args)
+        recs = _coco_records(coco, must_exist=False)
+        chosen = _select(recs, args, _water_scenes(coco, zpath) if water else None)
+        if water and COCO_RECIPE.is_file():
+            # Only the training people change: val2017 is also the COCO test
+            # split, which stays the recipe's so models compare on the same images.
+            keep = set(json.loads(COCO_RECIPE.read_text())["images"]["val2017"])
+            chosen["val2017"] = [r for r in recs["val2017"] if r.key in keep]
     else:
         recipe = json.loads(COCO_RECIPE.read_text())
         want = recipe["annotations"]["sha256"]
@@ -313,6 +338,97 @@ def _limit(records: List[ad.ImageRecord], limit: int) -> List[ad.ImageRecord]:
     return out
 
 
+def _read_lars(root: Path, seed: int = 0) -> List[ad.ImageRecord]:
+    """LaRS train + val (its test labels are not published), with its splits."""
+    files = sorted(
+        p
+        for p in root.rglob("panoptic_annotations.json")
+        if p.parent.name in ("train", "val") and "__MACOSX" not in p.parts
+    )
+    if not files:
+        raise SystemExit(f"--lars {root}: no train/val panoptic_annotations.json under it")
+    resolve = ad.image_resolver([root])
+    records: List[ad.ImageRecord] = []
+    for f in files:
+        recs, stats = ad.read_lars_panoptic(f, resolve)
+        print(
+            f"  {f.parent.name}: {stats['images']} images, {stats['boxes']} boxes, "
+            f"{stats['ignored']} floats/other to paint out, {stats['crowd']} dropped for "
+            f"crowd regions, {stats['missing']} not found"
+        )
+        if stats["missing"]:
+            raise SystemExit(f"{stats['missing']} LaRS images in {f} not found under {root}")
+        records += recs
+    ad.split_lars(records, seed=seed)
+    return records
+
+
+def _read_sds(args) -> List[ad.ImageRecord]:
+    """SeaDronesSee: low, slanted frames, split by video, cut into full-size crops.
+
+    The crops are written once to WORK/seadronessee_crops (re-runs reuse them)
+    and become the records; each keeps its frame's video as its group.
+    """
+    import cv2
+
+    root: Path = args.seadronessee
+    files = sorted(p for p in root.rglob("metadata.jsonl") if ".cache" not in p.parts)
+    if not files:
+        raise SystemExit(f"--seadronessee {root}: no metadata.jsonl under it")
+    frames, stats = ad.read_seadronessee(
+        files, args.sds_max_altitude, args.sds_max_pitch, args.sds_frame_step
+    )
+    print(
+        f"  {stats['frames']} frames: {stats['view']} dropped for the view (altitude >= "
+        f"{args.sds_max_altitude:g} m, pitch >= {args.sds_max_pitch:g}° or unknown), "
+        f"{stats['thinned']} thinned, {stats['images']} kept with {stats['boxes']} boxes "
+        f"and {stats['ignored']} life-saving appliances to paint out, "
+        f"{stats['missing']} not found"
+    )
+    if stats["missing"]:
+        raise SystemExit(f"{stats['missing']} SeaDronesSee images not found under {root}")
+    ad.split_seadronessee(frames, seed=args.seed)
+    frames = _limit(frames, args.limit)
+    crop_dir = args.work / "seadronessee_crops"
+    crop_dir.mkdir(parents=True, exist_ok=True)
+    out: List[ad.ImageRecord] = []
+    for r in frames:
+        windows = ad.crop_windows(r.width, r.height, r.boxes, args.sds_crop, args.sds_max_crops)
+        image = None
+        for i, win in enumerate(windows):
+            boxes, ignore = ad.crop_boxes(r.boxes, r.ignore, win)
+            dest = crop_dir / f"{r.key}_c{i}_{win[0]}_{win[1]}_{args.sds_crop}.jpg"
+            if not dest.is_file():
+                if image is None:
+                    flags = cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
+                    image = cv2.imread(str(r.path), flags)
+                    if image is None or image.shape[:2] != (r.height, r.width):
+                        raise SystemExit(f"cannot read {r.path} at {r.width}x{r.height}")
+                x0, y0, x1, y1 = win
+                if not cv2.imwrite(str(dest), image[y0:y1, x0:x1], [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                    raise SystemExit(f"cannot write {dest}")
+            out.append(
+                ad.ImageRecord(
+                    key=f"{r.key}_c{i}",
+                    source="sds",
+                    path=dest,
+                    width=win[2] - win[0],
+                    height=win[3] - win[1],
+                    boxes=boxes,
+                    split=r.split,
+                    group=r.group,
+                    ignore=ignore,
+                )
+            )
+    n = {s: sum(1 for r in out if r.split == s) for s in ad.SPLITS}
+    videos = {s: len({r.group for r in out if r.split == s}) for s in ad.SPLITS}
+    print(
+        f"  {len(out)} crops of {args.sds_crop} px from {len(frames)} frames: "
+        + ", ".join(f"{s} {n[s]} ({videos[s]} videos)" for s in ad.SPLITS)
+    )
+    return out
+
+
 def cmd_prepare(args) -> None:
     print(f"reading ABOships-PLUS from {args.abo}")
     abo = _read_abo(args)
@@ -332,7 +448,15 @@ def cmd_prepare(args) -> None:
             coco.append(r)
     ad.split_coco_val(coco, seed=args.seed)
     coco = _limit(coco, args.limit)
-    records = abo + coco
+    lars: List[ad.ImageRecord] = []
+    if getattr(args, "lars", None):
+        print(f"reading LaRS from {args.lars} (non-commercial licence: keep the model private)")
+        lars = _limit(_read_lars(args.lars, args.seed), args.limit)
+    sds: List[ad.ImageRecord] = []
+    if getattr(args, "seadronessee", None):
+        print(f"reading SeaDronesSee from {args.seadronessee}")
+        sds = _read_sds(args)
+    records = abo + coco + lars + sds
     fixed = ad.fix_image_sizes(records)
     if fixed:
         print(
@@ -374,6 +498,12 @@ def _clear_caches(data: Path) -> None:
 
 
 def _train_kwargs(args, run_name: str) -> dict:
+    gentle = {
+        "optimizer": getattr(args, "optimizer", None),
+        "lr0": getattr(args, "lr0", None),
+        "freeze": getattr(args, "freeze", 0),
+        "distill_model": getattr(args, "distill", None),
+    }
     return dict(
         epochs=args.epochs,
         imgsz=args.imgsz,
@@ -388,6 +518,12 @@ def _train_kwargs(args, run_name: str) -> dict:
         close_mosaic=min(15, args.epochs),
         patience=args.patience,
         plots=True,
+        # Gentler fine-tuning (all off by default, as v1 was trained): a lower
+        # learning rate and a frozen backbone keep more of what the COCO weights
+        # know about people while the head learns the new classes; distilling
+        # from a bigger COCO model pulls the features toward its own where it is
+        # confident (people, boats).
+        **{k: v for k, v in gentle.items() if v},
     )
 
 
@@ -475,7 +611,12 @@ def cmd_harmonize(args) -> None:
     painted = 0
     for e, path in zip(entries, paths):
         h = ad.harmonize(
-            ad.entry_boxes(e), e["source"], coco_dets.get(path, []), abo_dets.get(path, []), bands
+            ad.entry_boxes(e),
+            e["source"],
+            coco_dets.get(path, []),
+            abo_dets.get(path, []),
+            bands,
+            fixed_ignore=ad.entry_ignore(e),
         )
         for k, v in h.changes.items():
             totals[k] = totals.get(k, 0) + v
@@ -620,8 +761,15 @@ def cmd_evaluate(args) -> None:
 def cmd_all(args) -> None:
     cmd_fetch_coco(args)
     cmd_prepare(args)
+    # --optimizer/--lr0/--freeze/--distill are for the model; the teacher keeps
+    # the default training.
     teacher_args = argparse.Namespace(
-        **{**vars(args), "model": args.teacher_model, "epochs": args.teacher_epochs}
+        **{
+            **vars(args),
+            "model": args.teacher_model,
+            "epochs": args.teacher_epochs,
+            **{"optimizer": None, "lr0": None, "freeze": 0, "distill": None},
+        }
     )
     cmd_teacher(teacher_args)
     args.abo_teacher = args.work / "runs" / "teacher" / "weights" / "best.pt"
@@ -678,6 +826,20 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             p.add_argument("--batch", type=int, default=16, help="-1: largest that fits")
             p.add_argument("--workers", type=int, default=8)
             p.add_argument("--patience", type=int, default=40)
+            p.add_argument("--optimizer", help="e.g. SGD (default: Ultralytics' choice, 'auto')")
+            p.add_argument(
+                "--lr0", type=float, help="initial learning rate (default: Ultralytics')"
+            )
+            p.add_argument(
+                "--freeze",
+                type=int,
+                default=0,
+                help="freeze the first N layers (10: YOLO11's backbone), to keep COCO's features",
+            )
+            p.add_argument(
+                "--distill",
+                help="teacher weights for feature distillation, e.g. yolo11s.pt (COCO)",
+            )
         if "harmonize" in groups:
             p.add_argument(
                 "--coco-teacher",
@@ -694,6 +856,26 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
             p.add_argument("--hi", type=float, default=0.60, help="label above this confidence")
             p.add_argument("--lo", type=float, default=0.25, help="paint out between this and --hi")
 
+    def sds_args(p) -> None:
+        p.add_argument(
+            "--seadronessee",
+            type=Path,
+            help="also train on SeaDronesSee (CC0): the folder holding its metadata.jsonl "
+            "files (the dronefreak/SeaDronesSee Hugging Face layout)",
+        )
+        p.add_argument("--sds-max-altitude", type=float, default=50.0, help="metres")
+        p.add_argument(
+            "--sds-max-pitch", type=float, default=50.0, help="degrees down; 90 = straight down"
+        )
+        p.add_argument(
+            "--sds-frame-step",
+            type=int,
+            default=60,
+            help="keep one video frame in this many (frames are near-copies)",
+        )
+        p.add_argument("--sds-crop", type=int, default=1280, help="crop size, pixels")
+        p.add_argument("--sds-max-crops", type=int, default=3, help="crops per frame")
+
     p = sub.add_parser("fetch-coco", help="download COCO annotations and the chosen images")
     common(p, "coco", "limit")
     p.add_argument(
@@ -702,9 +884,15 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="choose images with --person-images/--val-person-images/--seed "
         "instead of using the recipe's selection",
     )
+    p.add_argument(
+        "--water-scenes",
+        action="store_true",
+        help="draw the training people images from COCO pictures at the water "
+        "(by their captions); the val/test images stay the recipe's",
+    )
     p.set_defaults(func=cmd_fetch_coco)
 
-    p = sub.add_parser("prepare", help="merge ABOships-PLUS and COCO into one dataset")
+    p = sub.add_parser("prepare", help="merge ABOships-PLUS, COCO (and LaRS, SeaDronesSee)")
     common(p, "data", "coco", "limit")
     p.add_argument("--abo", type=Path, required=True, help="ABOships-PLUS.zip or its folder")
     p.add_argument(
@@ -713,6 +901,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="where to extract from the zip " "(default WORK/aboships-plus)",
     )
     p.add_argument("--copy", action="store_true", help="copy images instead of symlinking")
+    p.add_argument(
+        "--lars",
+        type=Path,
+        help="also train on LaRS (its extracted v1.0.0 folder). Non-commercial "
+        "licence: a model trained with it must not be published",
+    )
+    sds_args(p)
     p.set_defaults(func=cmd_prepare)
 
     p = sub.add_parser("teacher", help="train the ABOships-only teacher")
@@ -767,8 +962,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     common(p, "data", "coco", "limit", "device", "train", "harmonize")
     p.add_argument("--abo", type=Path, required=True)
     p.add_argument("--abo-extract", type=Path)
+    p.add_argument("--lars", type=Path, help="also train on LaRS (see prepare --help)")
+    sds_args(p)
     p.add_argument("--copy", action="store_true")
     p.add_argument("--reselect", action="store_true")
+    p.add_argument("--water-scenes", action="store_true")
     p.add_argument("--model", default="yolo11n.pt")
     p.add_argument("--name", default="archipelago")
     p.add_argument("--teacher-model", default="yolo11s.pt")

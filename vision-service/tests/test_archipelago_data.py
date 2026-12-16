@@ -236,6 +236,54 @@ def test_select_coco_takes_all_boats_and_favours_small_people():
     assert len(people) == 12 and sum(r.small_person for r in people) == 6
 
 
+def test_select_coco_draws_people_from_the_preferred_pictures_first():
+    boat = ad.Box(ad.BOAT, 0, 0, 10, 10)
+    person = ad.Box(ad.PERSON, 0, 0, 10, 10)
+    recs = [_rec("b0.jpg", "coco", boxes=[boat])]
+    for i in range(40):
+        r = _rec(f"p{i}.jpg", "coco", boxes=[person])
+        r.small_person = i % 4 == 0
+        recs.append(r)
+    water = {f"coco_p{i}" for i in range(8)}  # 2 small, 6 large
+    chosen = ad.select_coco(recs, person_images=12, seed=0, prefer=water)
+    people = {r.key for r in chosen if r.key.startswith("coco_p")}
+    assert len(people) == 12 and water <= people  # all 8 water pictures, 4 topped up
+    assert "coco_b0" in {r.key for r in chosen}
+    # Enough water pictures: no others are taken, and the small-person half holds.
+    water = {f"coco_p{i}" for i in range(40) if i < 30}
+    chosen = ad.select_coco(recs, person_images=12, seed=0, prefer=water)
+    people = [r for r in chosen if r.key.startswith("coco_p")]
+    assert {r.key for r in people} <= water and sum(r.small_person for r in people) == 6
+    # Without a preference the choice is unchanged (the committed recipe relies on it).
+    assert ad.select_coco(recs, 12, 0) == ad.select_coco(recs, 12, 0, prefer=None)
+
+
+def test_water_scenes_need_two_captions_and_use_the_record_keys():
+    caps = {
+        "images": [
+            {"id": 1, "file_name": "000000000001.jpg"},
+            {"id": 2, "file_name": "000000000002.jpg"},
+            {"id": 3, "file_name": "000000000003.jpg"},
+        ],
+        "annotations": [
+            {"image_id": 1, "caption": "A man swimming in the ocean."},
+            {"image_id": 1, "caption": "Someone paddles out past the waves"},
+            {"image_id": 1, "caption": "A person outdoors"},
+            {"image_id": 2, "caption": "A poster of the Sea on a wall"},
+            {"image_id": 2, "caption": "A kitchen with a poster"},
+            {"image_id": 3, "caption": "Kids running on the beach"},
+            {"image_id": 3, "caption": "Children at the seashore"},  # "seashore" is no word
+        ],
+    }
+    assert ad.water_scene_keys(caps) == {"coco_000000000001"}
+    assert ad.water_scene_keys(caps, min_captions=1) == {
+        "coco_000000000001",
+        "coco_000000000002",
+        "coco_000000000003",
+    }
+    assert ad.coco_key("coco", "000000000001.jpg") == "coco_000000000001"
+
+
 # ── writing ───────────────────────────────────────────────────────────────────
 def test_yolo_lines_normalise_and_clip():
     lines = ad.yolo_lines(
@@ -464,3 +512,327 @@ def test_false_alarms_misses_and_small_targets():
     r = ad.evaluate(gt, preds, conf=0.35)["abo/vessel"]
     assert r["precision"] == 0.5 and r["recall"] == 0.5 and r["small_recall"] == 0.0
     assert 0.5 < r["ap50"] < 1.0
+
+
+# ── LaRS as a third source ─────────────────────────────────────────────────────
+LARS_CATS = [
+    {"id": 1, "name": "Static Obstacle"},
+    {"id": 11, "name": "Boat/ship"},
+    {"id": 12, "name": "Row boats"},
+    {"id": 13, "name": "Paddle board"},
+    {"id": 14, "name": "Buoy"},
+    {"id": 15, "name": "Swimmer"},
+    {"id": 16, "name": "Animal"},
+    {"id": 17, "name": "Float"},
+    {"id": 19, "name": "Other"},
+]
+
+
+def _lars_file(tmp_path, split, images):
+    """images: [(file_name, [(category_id, x, y, w, h, iscrowd)])]"""
+    root = tmp_path / "lars"
+    (root / "images" / split).mkdir(parents=True, exist_ok=True)
+    ann_dir = root / "annotations" / split
+    ann_dir.mkdir(parents=True, exist_ok=True)
+    data = {"categories": LARS_CATS, "images": [], "annotations": []}
+    for i, (name, segs) in enumerate(images):
+        (root / "images" / split / name).write_bytes(b"")
+        data["images"].append({"id": i, "file_name": name, "width": 1280, "height": 720})
+        data["annotations"].append(
+            {
+                "image_id": i,
+                "segments_info": [
+                    {"id": k, "category_id": c, "bbox": [x, y, w, h], "iscrowd": crowd}
+                    for k, (c, x, y, w, h, crowd) in enumerate(segs)
+                ],
+            }
+        )
+    path = ann_dir / "panoptic_annotations.json"
+    path.write_text(json.dumps(data))
+    return ad.read_lars_panoptic(path, ad.image_resolver([root]))
+
+
+def test_lars_maps_objects_paints_floats_and_drops_crowds(tmp_path):
+    recs, stats = _lars_file(
+        tmp_path,
+        "train",
+        [
+            (
+                "seq_01_00001.jpg",
+                [
+                    (1, 0, 0, 1280, 300, 0),  # static obstacle: not an object
+                    (11, 10, 400, 100, 50, 0),
+                    (12, 200, 400, 40, 20, 0),
+                    (13, 300, 400, 30, 10, 0),
+                    (14, 400, 400, 6, 10, 0),
+                    (15, 500, 420, 8, 8, 0),
+                    (16, 600, 300, 10, 5, 0),  # animal: skipped
+                    (17, 700, 400, 20, 10, 0),
+                    (19, 800, 400, 15, 5, 0),
+                ],
+            ),
+            ("seq_01_00002.jpg", [(11, 10, 400, 100, 50, 1)]),  # crowd: dropped
+        ],
+    )
+    (r,) = recs
+    assert r.source == "lars" and r.key == "lars_seq_01_00001" and r.split == "train"
+    assert [b.cls for b in r.boxes] == [ad.BOAT, ad.BOAT, ad.BOAT, ad.BUOY, ad.PERSON]
+    assert [(b.x1, b.y1) for b in r.ignore] == [(700, 400), (800, 400)]
+    assert stats["crowd"] == 1 and stats["ignored"] == 2
+
+
+def test_lars_val_is_test_and_train_scenes_stay_together():
+    recs = [
+        ad.ImageRecord(
+            f"lars_s{s}_{f}", "lars", Path(f"s{s}_{f:05d}.jpg"), 10, 10, [], split="train"
+        )
+        for s in range(200)
+        for f in range(3)
+    ] + [ad.ImageRecord("lars_v", "lars", Path("v_00001.jpg"), 10, 10, [], split="val")]
+    ad.split_lars(recs, test=0.2, val=0.1)
+    assert recs[-1].split == "test"
+    by_scene = {}
+    for r in recs[:-1]:
+        by_scene.setdefault(r.group, set()).add(r.split)
+    assert all(len(s) == 1 for s in by_scene.values())
+    shares = [sum(next(iter(s)) == k for s in by_scene.values()) / 200 for k in ad.SPLITS]
+    assert shares[0] > 0.6 and 0.1 < shares[2] < 0.3 and 0.03 < shares[1] < 0.2
+
+
+def test_lars_finds_people_aboard_types_boats_and_trusts_its_small_labels():
+    gt = [B(ad.BOAT, 0, 0, 100, 100), B(ad.PERSON, 300, 300, 308, 308)]  # boat, swimmer
+    coco_teacher = [
+        _d(ad.PERSON, 40, 10, 60, 50, 0.9),  # person aboard: becomes a label
+        _d(ad.PERSON, 301, 301, 308, 308, 0.8),  # the labelled swimmer
+        _d(ad.PERSON, 600, 300, 606, 310, 0.4),  # unsure: painted out
+        _d(ad.BOAT, 900, 300, 910, 306, 0.5),  # weak unlabelled boat: left alone
+    ]
+    abo_teacher = [
+        _d(ad.SHIP, 1, 1, 99, 99, 0.8),  # gives the boat a type
+        _d(ad.BUOY, 1000, 300, 1004, 308, 0.9),  # confident unlabelled buoy: painted out
+    ]
+    h = ad.harmonize(gt, "lars", coco_teacher, abo_teacher)
+    assert [b.cls for b in h.boxes] == [ad.SHIP, ad.PERSON, ad.PERSON]
+    assert sorted((r.x1, r.y1) for r in h.ignore) == [(600, 300), (1000, 300)]
+    assert h.changes["lars boat → ship"] == 1 and h.changes["added person"] == 1
+
+
+def test_fixed_ignore_is_painted_unless_it_would_hide_a_label():
+    gt = [B(ad.BOAT, 0, 0, 100, 100)]
+    floats = [B(-1, 500, 500, 520, 510), B(-1, 0, 0, 90, 90)]  # second covers the boat
+    h = ad.harmonize(gt, "lars", fixed_ignore=floats)
+    assert [(r.x1, r.y1) for r in h.ignore] == [(500, 500)]
+    assert h.changes["ignore skipped (covers a label)"] == 1
+
+
+def test_ignore_regions_survive_the_manifest(tmp_path):
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"A")
+    r = ad.ImageRecord(
+        "lars_a", "lars", src, 200, 100, [], split="train", ignore=[B(-1, 10, 10, 20, 20)]
+    )
+    ad.write_dataset([r], tmp_path / "ds")
+    (e,) = ad.load_manifest(tmp_path / "ds")["images"]
+    assert [(b.x1, b.y1, b.x2, b.y2) for b in ad.entry_ignore(e)] == [(10, 10, 20, 20)]
+    assert ad.entry_ignore({"boxes": []}) == []
+
+
+def test_lars_is_scored_on_people_vessels_and_buoys_and_absent_sources_are_skipped():
+    gt = {"l": ("lars", [B(ad.PERSON, 0, 0, 8, 8), B(ad.BUOY, 100, 0, 106, 10)])}
+    preds = {"l": [P("person", 0.9, 0, 0, 8, 8)]}
+    r = ad.evaluate(gt, preds)
+    assert set(r) == {"lars/person", "lars/vessel", "lars/buoy"}
+    assert r["lars/person"]["recall"] == 1.0 and r["lars/buoy"]["recall"] == 0.0
+
+
+# ── SeaDronesSee ──────────────────────────────────────────────────────────────
+def _sds_folder(tmp_path, frames, size=(64, 48)):
+    """A mirror-style image folder: JPEGs plus a metadata.jsonl, one line a frame."""
+    import cv2
+
+    folder = tmp_path / "data" / "images" / "train" / "shard_000"
+    folder.mkdir(parents=True)
+    lines = []
+    for name, source, frame_no, alt, pitch, objects in frames:
+        cv2.imwrite(str(folder / name), np.zeros((size[1], size[0], 3), np.uint8))
+        lines.append(
+            json.dumps(
+                {
+                    "file_name": name,
+                    "source": source,
+                    "frame_no": frame_no,
+                    "altitude_m": alt,
+                    "gimbal_pitch_deg": pitch,
+                    "objects": {
+                        "category": [c for c, _ in objects],
+                        "bbox": [list(b) for _, b in objects],
+                    },
+                }
+            )
+        )
+    (folder / "metadata.jsonl").write_text("\n".join(lines) + "\n")
+    return folder / "metadata.jsonl"
+
+
+def test_seadronessee_keeps_low_slanted_views_thins_videos_and_paints_appliances(tmp_path):
+    objs = [
+        ("swimmer", (10, 10, 6, 5)),
+        ("jetski", (30, 10, 12, 6)),
+        ("buoy", (50, 30, 3, 4)),
+        ("life_saving_appliances", (20, 30, 4, 4)),
+    ]
+    meta = _sds_folder(
+        tmp_path,
+        [
+            ("1.jpg", "V.MP4", 0, 20.0, 10.0, objs),
+            ("2.jpg", "V.MP4", 15, 20.0, 10.0, objs),  # same 60-frame slot: thinned
+            ("3.jpg", "V.MP4", 60, 20.0, -0.0, objs),  # next slot, level camera: kept
+            ("4.jpg", "W.MP4", 0, 20.0, 90.0, objs),  # straight down: dropped
+            ("5.jpg", "rgb", None, None, None, objs),  # no flight data: dropped
+            ("6.jpg", "W.MP4", 30, 60.0, 10.0, objs),  # too high: dropped
+        ],
+    )
+    recs, stats = ad.read_seadronessee([meta], max_altitude=50, max_pitch=50, frame_step=60)
+    assert [r.key for r in recs] == ["sds_train_1", "sds_train_3"]
+    r = recs[0]
+    assert r.source == "sds" and r.group == "V.MP4" and r.split is None
+    assert (r.width, r.height) == (64, 48)
+    assert [b.cls for b in r.boxes] == [ad.PERSON, ad.BOAT, ad.BUOY]
+    assert [(b.x1, b.y1, b.x2, b.y2) for b in r.ignore] == [(20, 30, 24, 34)]
+    assert stats["view"] == 3 and stats["thinned"] == 1 and stats["images"] == 2
+
+
+def test_seadronessee_unknown_category_stops_the_run(tmp_path):
+    meta = _sds_folder(tmp_path, [("1.jpg", "V.MP4", 0, 20.0, 10.0, [("seal", (1, 1, 5, 5))])])
+    with pytest.raises(ValueError, match="seal"):
+        ad.read_seadronessee([meta])
+
+
+def test_seadronessee_split_keeps_each_video_in_one_split():
+    recs = [
+        ad.ImageRecord(f"sds_{v}_{f}", "sds", Path(f"{v}_{f}.jpg"), 10, 10, [], group=f"v{v}")
+        for v in range(200)
+        for f in range(3)
+    ]
+    ad.split_seadronessee(recs, test=0.2, val=0.1)
+    by_video = {}
+    for r in recs:
+        by_video.setdefault(r.group, set()).add(r.split)
+    assert all(len(s) == 1 for s in by_video.values())
+    shares = [sum(next(iter(s)) == k for s in by_video.values()) / 200 for k in ad.SPLITS]
+    assert shares[0] > 0.6 and 0.1 < shares[2] < 0.3 and 0.03 < shares[1] < 0.2
+
+
+def test_crop_windows_put_people_first_cover_neighbours_and_stay_inside():
+    boxes = [
+        B(ad.BOAT, 3700, 2000, 3830, 2150),  # bottom-right corner: window clamped
+        B(ad.PERSON, 100, 100, 130, 120),
+        B(ad.PERSON, 300, 200, 330, 220),  # inside the first person's window
+    ]
+    wins = ad.crop_windows(3840, 2160, boxes, size=1280, max_crops=3)
+    assert wins == [(0, 0, 1280, 1280), (2560, 880, 3840, 2160)]
+    assert ad.crop_windows(3840, 2160, boxes, size=1280, max_crops=1) == [(0, 0, 1280, 1280)]
+    assert ad.crop_windows(1231, 933, boxes, size=1280) == [(0, 0, 1231, 933)]
+    assert ad.crop_windows(1920, 1080, [], size=1280) == [(320, 0, 1600, 1080)]
+
+
+def test_crop_boxes_keep_mostly_visible_labels_and_paint_slivers():
+    boxes = [
+        B(ad.PERSON, 10, 10, 20, 20),  # inside
+        B(ad.BOAT, 90, 10, 110, 20),  # half inside: painted out
+        B(ad.BOAT, 95, 50, 103, 60),  # 5/8 inside: kept, clipped
+        B(ad.BUOY, 200, 200, 210, 210),  # outside: gone
+    ]
+    kept, ignore = ad.crop_boxes(boxes, [B(-1, 0, 0, 5, 5)], (0, 0, 100, 100))
+    assert [(b.cls, b.x1, b.x2) for b in kept] == [(ad.PERSON, 10, 20), (ad.BOAT, 95, 100)]
+    assert [(b.cls, b.x1, b.y1, b.x2, b.y2) for b in ignore] == [
+        (-1, 90, 10, 100, 20),
+        (-1, 0, 0, 5, 5),
+    ]
+    kept, _ = ad.crop_boxes([B(ad.PERSON, 1010, 510, 1020, 520)], [], (1000, 500, 1100, 600))
+    assert [(b.x1, b.y1, b.x2, b.y2) for b in kept] == [(10, 10, 20, 20)]
+
+
+def test_seadronessee_finds_people_aboard_and_completes_distant_boats():
+    gt = [B(ad.BOAT, 0, 0, 100, 100), B(ad.PERSON, 300, 300, 308, 308)]  # boat, swimmer
+    coco_teacher = [
+        _d(ad.PERSON, 40, 10, 60, 50, 0.9),  # person aboard: becomes a label
+        _d(ad.BOAT, 900, 20, 910, 26, 0.3),  # weak distant boat: painted out, not sea
+    ]
+    abo_teacher = [
+        _d(ad.SHIP, 1, 1, 99, 99, 0.8),  # gives the boat a type
+        _d(ad.SAILBOAT, 700, 20, 706, 32, 0.7),  # confident horizon sailboat: labelled
+    ]
+    lsa = [B(-1, 500, 500, 510, 510)]  # a life ring
+    h = ad.harmonize(gt, "sds", coco_teacher, abo_teacher, fixed_ignore=lsa)
+    assert [b.cls for b in h.boxes] == [ad.SHIP, ad.PERSON, ad.PERSON, ad.SAILBOAT]
+    assert sorted((r.x1, r.y1) for r in h.ignore) == [(500, 500), (900, 20)]
+    assert h.changes["sds boat → ship"] == 1 and h.changes["added sailboat"] == 1
+    # LaRS, which labels small objects, leaves the same weak boat alone
+    lars = ad.harmonize(gt, "lars", coco_teacher, abo_teacher)
+    assert (900, 20) not in [(r.x1, r.y1) for r in lars.ignore]
+
+
+def test_seadronessee_is_scored_on_people_vessels_and_buoys():
+    r = ad.evaluate(
+        {"s": ("sds", [B(ad.PERSON, 0, 0, 8, 8)])}, {"s": [P("person", 0.9, 0, 0, 8, 8)]}
+    )
+    assert set(r) == {"sds/person", "sds/vessel", "sds/buoy"} and r["sds/person"]["recall"] == 1.0
+
+
+def test_all_trains_the_teacher_with_defaults_and_the_model_gently(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    seen = {}
+    for step in ("fetch_coco", "prepare", "harmonize", "export", "evaluate"):
+        monkeypatch.setattr(ta, f"cmd_{step}", lambda args: None)
+    monkeypatch.setattr(ta, "cmd_teacher", lambda a: seen.update(teacher=ta._train_kwargs(a, "t")))
+    monkeypatch.setattr(ta, "cmd_train", lambda a: seen.update(model=ta._train_kwargs(a, "m")))
+    gentle = ["--optimizer", "SGD", "--lr0", "0.002", "--freeze", "5", "--distill", "s.pt"]
+    ta.main(["all", "--work", str(tmp_path), "--abo", str(tmp_path / "abo.zip"), *gentle])
+    names = {"optimizer", "lr0", "freeze", "distill_model"}
+    assert not names & set(seen["teacher"])
+    assert {k: seen["model"][k] for k in names} == {
+        "optimizer": "SGD",
+        "lr0": 0.002,
+        "freeze": 5,
+        "distill_model": "s.pt",
+    }
+
+
+def test_seadronessee_frames_become_full_resolution_crops(tmp_path):
+    import argparse
+
+    import cv2
+    import train_archipelago as ta
+
+    swimmer, cut = ("swimmer", (100, 100, 30, 20)), ("boat", (1260, 1000, 60, 40))
+    _sds_folder(
+        tmp_path / "sds",
+        [("1.jpg", "V.MP4", 0, 20.0, 10.0, [swimmer, cut])],
+        size=(1920, 1080),
+    )
+    args = argparse.Namespace(
+        seadronessee=tmp_path / "sds",
+        work=tmp_path / "work",
+        seed=0,
+        limit=0,
+        sds_max_altitude=50.0,
+        sds_max_pitch=50.0,
+        sds_frame_step=60,
+        sds_crop=1280,
+        sds_max_crops=3,
+    )
+    crops = ta._read_sds(args)
+    assert [(c.key, c.width, c.height, c.source, c.group) for c in crops] == [
+        ("sds_train_1_c0", 1280, 1080, "sds", "V.MP4"),
+        ("sds_train_1_c1", 1280, 1080, "sds", "V.MP4"),
+    ]
+    assert all(c.split == crops[0].split for c in crops)
+    first = crops[0]  # the swimmer's window, x 0..1280: the boat is a third inside
+    assert [(b.cls, b.x1, b.y1) for b in first.boxes] == [(ad.PERSON, 100, 100)]
+    assert [(b.x1, b.x2) for b in first.ignore] == [(1260, 1280)]
+    assert cv2.imread(str(first.path)).shape == (1080, 1280, 3)
+    mtime = first.path.stat().st_mtime_ns
+    ta._read_sds(args)  # a re-run reuses the crops
+    assert first.path.stat().st_mtime_ns == mtime

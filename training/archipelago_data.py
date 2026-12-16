@@ -34,6 +34,16 @@ The rest: sequence-grouped splits (frames from one video never straddle train
 and test), repeat-factor sampling (rare classes such as buoy are seen more often
 in training), and an evaluation that scores each source only on the classes it
 actually labels, so models with different class sets compare fairly.
+
+LaRS (optional third source, see read_lars_panoptic) adds water-level scenes
+from many waters with swimmers, paddle boards and small buoys. Its licence is
+non-commercial and forbids sharing: a model trained with it stays private.
+
+SeaDronesSee (optional, see read_seadronessee) adds people in the water: drone
+video of swimmers, boats and buoys, CC0. Only low, slanted views are kept (the
+nearest to a camera on a boat), one frame every few seconds, and each frame is
+cut into full-resolution crops around its objects (crop_windows): swimmers are a
+few dozen pixels in a 4K frame and would all but vanish if the frame were shrunk.
 """
 
 from __future__ import annotations
@@ -95,6 +105,33 @@ ABO_NAME_MAP = {
 # COCO: only these two of its 80 categories are kept; the rest are not ours.
 COCO_NAME_MAP = {"person": PERSON, "boat": BOAT}
 
+# LaRS panoptic "thing" categories. Its boats carry no type (harmonize gives
+# them one, as for COCO); a paddle board is a small craft to steer clear of, and
+# a swimmer is a person in the water. Floats and other floating objects have no
+# class here, so they are painted out rather than taught as background. Animals
+# and the stuff classes (water, sky, static obstacle) are not objects of ours.
+LARS_NAME_MAP = {
+    norm_name(k): v
+    for k, v in {
+        "Boat/ship": BOAT,
+        "Row boats": BOAT,
+        "Paddle board": BOAT,
+        "Buoy": BUOY,
+        "Swimmer": PERSON,
+    }.items()
+}
+LARS_IGNORE = {norm_name("Float"), norm_name("Other")}
+
+# SeaDronesSee object-detection v2 classes. A swimmer is a person in the water
+# and a jet ski a small craft (harmonize gives boats a type, as for COCO).
+# Life-saving appliances (rings, life jackets) have no class here, so they are
+# painted out like LaRS floats.
+SDS_NAME_MAP = {
+    norm_name(k): v
+    for k, v in {"swimmer": PERSON, "boat": BOAT, "jetski": BOAT, "buoy": BUOY}.items()
+}
+SDS_IGNORE = {norm_name("life_saving_appliances")}
+
 
 # ── boxes ──────────────────────────────────────────────────────────────────────
 @dataclass
@@ -143,7 +180,7 @@ def ioa(a: Box, b: Box) -> float:
 @dataclass
 class ImageRecord:
     key: str  # unique name in the merged dataset
-    source: str  # "abo" | "coco"
+    source: str  # "abo" | "coco" | "lars" | "sds" (SeaDronesSee)
     path: Path  # the original image file
     width: int
     height: int
@@ -151,6 +188,7 @@ class ImageRecord:
     split: Optional[str] = None  # train | val | test, set by the reader or assign_splits
     group: str = ""  # images of one group never straddle splits
     small_person: bool = False  # COCO: holds a person under 1% of the frame
+    ignore: List[Box] = field(default_factory=list)  # labelled objects with no class of ours
 
 
 def map_categories(
@@ -215,8 +253,7 @@ def read_coco_json(
     stats = {"images": 0, "missing": 0, "crowd": 0, "boxes": 0, "file": str(path)}
     for img in data.get("images", []):
         iid = int(img["id"])
-        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(img["file_name"]).with_suffix("").as_posix())
-        key = f"{source}_{stem.replace('/', '_')}"
+        key = coco_key(source, img["file_name"])
         if keep_keys is not None and key not in keep_keys:
             continue
         w, h = int(img["width"]), int(img["height"])
@@ -260,6 +297,156 @@ def read_coco_json(
         )
         stats["images"] += 1
         stats["boxes"] += len(boxes)
+    return records, stats
+
+
+def read_lars_panoptic(
+    path: Path, resolve: Callable[[str, Path], Optional[Path]]
+) -> Tuple[List[ImageRecord], dict]:
+    """Read one LaRS ``panoptic_annotations.json`` (its train or val split).
+
+    Each panoptic segment carries a COCO bbox; "thing" segments of LARS_NAME_MAP
+    become boxes, LARS_IGNORE ones become ignore regions (painted out by
+    harmonize), the rest is skipped. As for COCO, an image with a crowd segment
+    of an object category is dropped: a crowd region holds objects that are not
+    individually labelled. ``split`` is the LaRS split (its folder name); LaRS's
+    own test labels are not published, so only train and val are read.
+    """
+    data = json.loads(Path(path).read_text())
+    cats = {int(c["id"]): norm_name(c.get("name", "")) for c in data.get("categories", [])}
+    images = {int(im["id"]): im for im in data.get("images", [])}
+    split = Path(path).parent.name
+    records: List[ImageRecord] = []
+    stats = {"images": 0, "missing": 0, "crowd": 0, "boxes": 0, "ignored": 0, "file": str(path)}
+    for a in data.get("annotations", []):
+        img = images[int(a["image_id"])]
+        boxes: List[Box] = []
+        ignore: List[Box] = []
+        crowd = False
+        for s in a.get("segments_info", []):
+            name = cats.get(int(s["category_id"]), "")
+            cls = LARS_NAME_MAP.get(name)
+            if cls is None and name not in LARS_IGNORE:
+                continue
+            if s.get("iscrowd"):
+                crowd = True
+                break
+            x, y, bw, bh = (float(v) for v in s["bbox"])
+            box = Box(-1 if cls is None else cls, max(0.0, x), max(0.0, y), x + bw, y + bh)
+            if box.x2 - box.x1 < 1 or box.y2 - box.y1 < 1:
+                continue
+            (boxes if cls is not None else ignore).append(box)
+        if crowd:
+            stats["crowd"] += 1
+            continue
+        file = resolve(img["file_name"], Path(path).parent)
+        if file is None:
+            stats["missing"] += 1
+            continue
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(img["file_name"]).stem)
+        records.append(
+            ImageRecord(
+                key=f"lars_{stem}",
+                source="lars",
+                path=file,
+                width=int(img["width"]),
+                height=int(img["height"]),
+                boxes=boxes,
+                split=split,
+                ignore=ignore,
+            )
+        )
+        stats["images"] += 1
+        stats["boxes"] += len(boxes)
+        stats["ignored"] += len(ignore)
+    return records, stats
+
+
+def read_seadronessee(
+    files: Sequence[Path],
+    max_altitude: float = 50.0,
+    max_pitch: float = 50.0,
+    frame_step: int = 60,
+) -> Tuple[List[ImageRecord], dict]:
+    """Read SeaDronesSee object-detection frames from its ``metadata.jsonl`` files.
+
+    The layout is the Hugging Face mirror's (dronefreak/SeaDronesSee, built from
+    the official release): one ``metadata.jsonl`` per image folder, each line a
+    frame with its flight data (``altitude_m``; ``gimbal_pitch_deg``, 0 = level,
+    90 = straight down) and ``objects`` (COCO ``[x, y, w, h]`` boxes and
+    category names).
+
+    Kept: frames flown below ``max_altitude`` metres with the camera tilted less
+    than ``max_pitch`` degrees down, the nearest a drone comes to a camera on a
+    boat; frames without flight data are dropped. Video frames are thinned to
+    the first of every ``frame_step`` frames of each video, since neighbouring
+    frames are near-copies. ``group`` is the video, so a video never straddles
+    splits; the published train/val split shares videos, so it is not used and
+    ``split`` is left for split_seadronessee. An unknown category is an error.
+    """
+    stats = {"frames": 0, "view": 0, "thinned": 0, "images": 0, "boxes": 0}
+    stats.update({"ignored": 0, "missing": 0})
+    frames: List[Tuple[Path, dict]] = []
+    for f in files:
+        folder = Path(f).parent
+        for line in Path(f).read_text().splitlines():
+            if not line.strip():
+                continue
+            m = json.loads(line)
+            stats["frames"] += 1
+            alt, pitch = m.get("altitude_m"), m.get("gimbal_pitch_deg")
+            if alt is None or pitch is None or alt >= max_altitude or pitch >= max_pitch:
+                stats["view"] += 1
+                continue
+            frames.append((folder, m))
+    chosen: Dict[tuple, Tuple[Path, dict]] = {}
+    for folder, m in sorted(frames, key=lambda x: (x[1].get("frame_no") or 0, x[1]["file_name"])):
+        video, no = str(m.get("source") or ""), m.get("frame_no")
+        if no is not None and video:
+            slot: tuple = (video, int(no) // max(1, frame_step))
+        else:
+            slot = (str(folder), m["file_name"])
+        chosen.setdefault(slot, (folder, m))
+    stats["thinned"] = len(frames) - len(chosen)
+    records: List[ImageRecord] = []
+    for folder, m in chosen.values():
+        path = folder / m["file_name"]
+        if not path.is_file():
+            stats["missing"] += 1
+            continue
+        objects = m.get("objects") or {}
+        boxes: List[Box] = []
+        ignore: List[Box] = []
+        for name, (x, y, bw, bh) in zip(objects.get("category", []), objects.get("bbox", [])):
+            cls = SDS_NAME_MAP.get(norm_name(name))
+            if cls is None and norm_name(name) not in SDS_IGNORE:
+                raise ValueError(
+                    f"unknown SeaDronesSee category {name!r} in {folder}; add it to "
+                    "SDS_NAME_MAP or SDS_IGNORE in training/archipelago_data.py"
+                )
+            box = Box(-1 if cls is None else cls, max(0.0, x), max(0.0, y), x + bw, y + bh)
+            if box.x2 - box.x1 < 1 or box.y2 - box.y1 < 1:
+                continue
+            (boxes if cls is not None else ignore).append(box)
+        w, h = image_size(path)
+        stem = re.sub(r"[^A-Za-z0-9_.-]", "_", path.stem)
+        video, no = str(m.get("source") or ""), m.get("frame_no")
+        records.append(
+            ImageRecord(
+                key=f"sds_{folder.parent.name}_{stem}",
+                source="sds",
+                path=path,
+                width=w,
+                height=h,
+                boxes=boxes,
+                group=video if (video and no is not None) else f"still:{stem}",
+                ignore=ignore,
+            )
+        )
+        stats["images"] += 1
+        stats["boxes"] += len(boxes)
+        stats["ignored"] += len(ignore)
+    records.sort(key=lambda r: r.key)
     return records, stats
 
 
@@ -380,13 +567,21 @@ def find_coco_jsons(root: Path) -> List[Path]:
 
 # ── choosing the COCO images ───────────────────────────────────────────────────
 def select_coco(
-    records: Sequence[ImageRecord], person_images: int, seed: int, small_person_share: float = 0.5
+    records: Sequence[ImageRecord],
+    person_images: int,
+    seed: int,
+    small_person_share: float = 0.5,
+    prefer: Optional[set] = None,
 ) -> List[ImageRecord]:
     """Every COCO image with a boat, plus ``person_images`` with people.
 
     Half of the person images (``small_person_share``) are drawn from those
     holding a person under 1% of the frame: a person in the water seen from a
     boat is small, and COCO is dominated by large, near people.
+
+    ``prefer`` (record keys, e.g. water_scene_keys) draws the person images from
+    those first, by the same small-person rule, and tops up from the rest only
+    if they run short. Without it the choice is exactly as before.
     """
     rng = random.Random(seed)
     boats = [r for r in records if any(b.cls == BOAT for b in r.boxes)]
@@ -394,11 +589,51 @@ def select_coco(
     people = [r for r in records if id(r) not in has_boat and any(b.cls == PERSON for b in r.boxes)]
     people.sort(key=lambda r: r.key)
     rng.shuffle(people)
-    n_small = int(round(person_images * small_person_share))
-    small = [r for r in people if r.small_person][:n_small]
-    chosen = set(id(r) for r in small)
-    rest = [r for r in people if id(r) not in chosen][: max(0, person_images - len(small))]
-    return sorted(boats + small + rest, key=lambda r: r.key)
+
+    def pick(pool: List[ImageRecord], n: int) -> List[ImageRecord]:
+        n_small = int(round(n * small_person_share))
+        small = [r for r in pool if r.small_person][:n_small]
+        chosen = set(id(r) for r in small)
+        rest = [r for r in pool if id(r) not in chosen][: max(0, n - len(small))]
+        return small + rest
+
+    if prefer is None:
+        picked = pick(people, person_images)
+    else:
+        picked = pick([r for r in people if r.key in prefer], person_images)
+        others = [r for r in people if r.key not in prefer]
+        picked += pick(others, person_images - len(picked))
+    return sorted(boats + picked, key=lambda r: r.key)
+
+
+# Caption words that put a COCO picture at the water: swimming, surfing,
+# paddling, a beach, a pier. Words, not pixels: a few pictures are beside a river
+# rather than on it, which still shows people against water.
+WATER_WORDS = re.compile(
+    r"\b(sea|ocean|beach|waves?|surf\w*|swim\w*|lake|river|kayak\w*|canoe\w*|paddl\w*"
+    r"|harbou?r|pier|shore|raft\w*|in the water|on the water)\b"
+)
+
+
+def coco_key(source: str, file_name: str) -> str:
+    """The record key read_coco_json gives an image."""
+    stem = re.sub(r"[^A-Za-z0-9_.-]", "_", Path(file_name).with_suffix("").as_posix())
+    return f"{source}_{stem.replace('/', '_')}"
+
+
+def water_scene_keys(captions: dict, source: str = "coco", min_captions: int = 2) -> set:
+    """Keys of the images that at least ``min_captions`` of their (five) COCO
+    captions place at the water (WATER_WORDS). Asking two captioners to agree
+    drops pictures where water is a passing word ("a poster of the sea")."""
+    hits: Dict[int, int] = {}
+    for a in captions.get("annotations", []):
+        if WATER_WORDS.search(str(a.get("caption", "")).lower()):
+            hits[int(a["image_id"])] = hits.get(int(a["image_id"]), 0) + 1
+    return {
+        coco_key(source, img["file_name"])
+        for img in captions.get("images", [])
+        if hits.get(int(img["id"]), 0) >= min_captions
+    }
 
 
 # ── splits ─────────────────────────────────────────────────────────────────────
@@ -452,6 +687,117 @@ def split_coco_val(records: Sequence[ImageRecord], seed: int = 0) -> None:
     for r in records:
         if r.split == "val":
             r.split = "val" if _bucket(r.key, seed) < 0.5 else "test"
+
+
+def split_lars(
+    records: Sequence[ImageRecord], test: float = 0.20, val: float = 0.10, seed: int = 0
+) -> None:
+    """LaRS splits: its whole val split is test; of its train split, scenes go
+    ``test`` to test, ``val`` to val and the rest to train, by a stable hash.
+
+    LaRS's own test labels are not published, so its val split plus a share of
+    train scenes stands in for a test set. Frames are grouped by scene (name
+    minus frame number), so near-copies never straddle train and test.
+    """
+    for r in records:
+        r.group = sequence_key(r.path.name)
+        if r.split == "val":
+            r.split = "test"
+            continue
+        r.split = _scene_split("lars", r.group, test, val, seed)
+
+
+def split_seadronessee(
+    records: Sequence[ImageRecord], test: float = 0.20, val: float = 0.10, seed: int = 0
+) -> None:
+    """SeaDronesSee splits: whole videos (``group``) go ``test`` to test, ``val``
+    to val and the rest to train, by a stable hash.
+
+    Its published test labels are withheld, and its train and val splits share
+    videos, so neither is a fair test; this split is made afresh by video.
+    """
+    for r in records:
+        r.split = _scene_split("sds", r.group, test, val, seed)
+
+
+def _scene_split(source: str, group: str, test: float, val: float, seed: int) -> str:
+    b = _bucket(f"{source}:{group}", seed)
+    return "test" if b < test else "val" if b < test + val else "train"
+
+
+# ── full-resolution crops ──────────────────────────────────────────────────────
+def crop_windows(
+    width: int, height: int, boxes: Sequence[Box], size: int = 1280, max_crops: int = 3
+) -> List[Tuple[int, int, int, int]]:
+    """Up to ``max_crops`` windows of ``size`` x ``size`` pixels covering the objects.
+
+    Seen from a drone, a swimmer is a few dozen pixels in a 4K frame; shrunk to
+    the training size with the rest of the frame it would be a few pixels. A
+    crop keeps it at full resolution, the size a distant swimmer is seen by a
+    boat's camera. Windows are centred on objects not yet wholly inside a window,
+    people first, then larger objects; they are kept inside the image. A frame
+    no larger than ``size`` is one window; a frame with no objects gets one
+    centred window (it still shows sea).
+    """
+    cw, ch = min(size, width), min(size, height)
+    if (cw, ch) == (width, height):
+        return [(0, 0, width, height)]
+
+    def at(cx: float, cy: float) -> Tuple[int, int, int, int]:
+        x0 = int(min(max(0.0, round(cx - cw / 2)), width - cw))
+        y0 = int(min(max(0.0, round(cy - ch / 2)), height - ch))
+        return (x0, y0, x0 + cw, y0 + ch)
+
+    if not boxes:
+        return [at(width / 2, height / 2)]
+    windows: List[Tuple[int, int, int, int]] = []
+    for b in sorted(boxes, key=lambda b: (b.cls != PERSON, -b.area, b.x1, b.y1)):
+        inside = any(
+            w[0] <= b.x1 and w[1] <= b.y1 and b.x2 <= w[2] and b.y2 <= w[3] for w in windows
+        )
+        if inside:
+            continue
+        windows.append(at((b.x1 + b.x2) / 2, (b.y1 + b.y2) / 2))
+        if len(windows) >= max_crops:
+            break
+    return windows
+
+
+def crop_boxes(
+    boxes: Sequence[Box],
+    ignore: Sequence[Box],
+    window: Tuple[int, int, int, int],
+    min_visible: float = 0.6,
+) -> Tuple[List[Box], List[Box]]:
+    """Labels and ignore regions moved into ``window``'s coordinates.
+
+    A label cut by the window edge stays a label if at least ``min_visible`` of
+    it is inside; less than that, it becomes an ignore region (painted out), so
+    a sliver of a swimmer teaches neither "swimmer" nor "sea".
+    """
+    x0, y0, x1, y1 = window
+
+    def clip(b: Box) -> Optional[Box]:
+        c = Box(
+            b.cls, max(b.x1, x0) - x0, max(b.y1, y0) - y0, min(b.x2, x1) - x0, min(b.y2, y1) - y0
+        )
+        return c if c.x2 - c.x1 >= 1 and c.y2 - c.y1 >= 1 else None
+
+    kept: List[Box] = []
+    out_ignore: List[Box] = []
+    for b in boxes:
+        c = clip(b)
+        if c is None:
+            continue
+        if c.area >= min_visible * b.area:
+            kept.append(c)
+        else:
+            out_ignore.append(Box(-1, c.x1, c.y1, c.x2, c.y2))
+    for b in ignore:
+        c = clip(b)
+        if c is not None:
+            out_ignore.append(Box(-1, c.x1, c.y1, c.x2, c.y2))
+    return kept, out_ignore
 
 
 # ── writing the YOLO dataset ───────────────────────────────────────────────────
@@ -520,6 +866,10 @@ def write_dataset(records: Sequence[ImageRecord], out: Path, copy: bool = False)
                 ],
             }
         )
+        if r.ignore:
+            entries[-1]["ignore"] = [
+                [round(b.x1, 2), round(b.y1, 2), round(b.x2, 2), round(b.y2, 2)] for b in r.ignore
+            ]
     manifest = {"classes": CLASS_NAMES, "copy": copy, "images": entries}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     write_data_yaml(out, train="images/train")
@@ -563,6 +913,11 @@ def load_manifest(out: Path) -> dict:
 
 def entry_boxes(entry: dict) -> List[Box]:
     return [Box(int(c), x1, y1, x2, y2) for c, x1, y1, x2, y2 in entry["boxes"]]
+
+
+def entry_ignore(entry: dict) -> List[Box]:
+    """A manifest entry's ignore regions (labelled objects with no class of ours)."""
+    return [Box(-1, x1, y1, x2, y2) for x1, y1, x2, y2 in entry.get("ignore", [])]
 
 
 def label_file(out: Path, entry: dict) -> Path:
@@ -683,6 +1038,7 @@ def harmonize(
     coco_teacher: Sequence[Det] = (),
     abo_teacher: Sequence[Det] = (),
     bands: Bands = Bands(),
+    fixed_ignore: Sequence[Box] = (),
 ) -> Harmonized:
     """Reconcile one image's labels with what the teachers see.
 
@@ -702,6 +1058,21 @@ def harmonize(
       * a teacher person no label covers, ≥ lo, is painted out, not labelled:
         COCO's people are human-labelled, so a miss there is more likely a
         teacher error than a missing label.
+    LaRS image (swimmers labelled but not people aboard; boats untyped; small
+    objects labelled):
+      * people as for ABOships: a teacher person ≥ hi becomes a label, lo..hi
+        is painted out;
+      * boats take a type as for COCO;
+      * a vessel or buoy no label covers is painted out only ≥ hi: LaRS labels
+        small objects, so a confident miss is an annotation gap or a teacher
+        error, and anything weaker is left as LaRS has it.
+    SeaDronesSee crop ("sds"; swimmers labelled but not people aboard; boats
+    untyped; distant boats and buoys often unlabelled):
+      * people as for LaRS, boats take a type as for COCO;
+      * a vessel or buoy no label covers is handled as for ABOships: the
+        horizon is full of unlabelled sailboats, which must not be taught as sea.
+    ``fixed_ignore`` (LaRS floats and other floating objects, SeaDronesSee
+    life-saving appliances, objects cut by a crop's edge) is painted out too.
     A region is painted out only if that hides at most ``protect`` of any label,
     so painting never erases a labelled object (a person on a labelled boat is
     left alone).
@@ -717,7 +1088,7 @@ def harmonize(
     def is_new(d: Box, pool: Sequence[Box]) -> bool:
         return _best(d, pool)[0] < b.novel_iou
 
-    if source == "coco":
+    def type_boats() -> None:
         typed = [d for d in abo_teacher if d.cls in VESSELS and d.conf >= b.subtype_conf]
         for box in boxes:
             if box.cls != BOAT:
@@ -725,7 +1096,26 @@ def harmonize(
             v, hit = _best(box, typed)
             if hit is not None and v >= b.match_iou and hit.cls != BOAT:
                 box.cls = hit.cls
-                bump(f"coco boat → {CLASS_NAMES[hit.cls]}")
+                bump(f"{source} boat → {CLASS_NAMES[hit.cls]}")
+
+    def find_people() -> None:
+        for d in sorted((d for d in coco_teacher if d.cls == PERSON), key=lambda d: -d.conf):
+            if not is_new(d, [x for x in boxes if x.cls == PERSON]):
+                continue
+            if d.conf >= b.hi:
+                boxes.append(Box(PERSON, d.x1, d.y1, d.x2, d.y2))
+                bump("added person")
+            elif d.conf >= b.lo:
+                ignore.append(d)
+
+    def objects() -> List[Tuple[Det, bool]]:
+        """Teacher vessels and buoys, with whether the teacher knows their type."""
+        return [(d, True) for d in abo_teacher if d.cls in VESSELS + (BUOY,)] + [
+            (d, False) for d in coco_teacher if d.cls == BOAT
+        ]
+
+    if source == "coco":
+        type_boats()
         candidates = [(d, "abo") for d in abo_teacher if d.cls == BUOY]
         people = [d for d in coco_teacher if d.cls == PERSON]
         for d, _ in sorted(candidates, key=lambda x: -x[0].conf):
@@ -739,19 +1129,11 @@ def harmonize(
         for d in people:
             if d.conf >= b.lo and is_new(d, [x for x in boxes if x.cls == PERSON]):
                 ignore.append(d)
-    elif source == "abo":
-        for d in sorted((d for d in coco_teacher if d.cls == PERSON), key=lambda d: -d.conf):
-            if not is_new(d, [x for x in boxes if x.cls == PERSON]):
-                continue
-            if d.conf >= b.hi:
-                boxes.append(Box(PERSON, d.x1, d.y1, d.x2, d.y2))
-                bump("added person")
-            elif d.conf >= b.lo:
-                ignore.append(d)
-        objects = [(d, True) for d in abo_teacher if d.cls in VESSELS + (BUOY,)] + [
-            (d, False) for d in coco_teacher if d.cls == BOAT
-        ]
-        for d, typed_teacher in sorted(objects, key=lambda x: -x[0].conf):
+    elif source in ("abo", "sds"):
+        if source == "sds":
+            type_boats()
+        find_people()
+        for d, typed_teacher in sorted(objects(), key=lambda x: -x[0].conf):
             pool = [x for x in boxes if x.cls != PERSON]
             if not is_new(d, pool):
                 continue
@@ -760,8 +1142,15 @@ def harmonize(
                 bump(f"added {CLASS_NAMES[d.cls]}")
             elif d.conf >= b.lo:
                 ignore.append(d)
+    elif source == "lars":
+        type_boats()
+        find_people()
+        for d, _ in objects():
+            if d.conf >= b.hi and is_new(d, [x for x in boxes if x.cls != PERSON]):
+                ignore.append(d)
     else:
         raise ValueError(f"unknown source {source!r}")
+    ignore.extend(fixed_ignore)
 
     kept: List[Box] = []
     for r in ignore:
@@ -846,8 +1235,14 @@ GROUP_OF = {
 }
 # What each source actually labels: only these groups are scored on its images.
 # A model is not penalised for, say, people it finds on ABOships images, which
-# label no people.
-SOURCE_GROUPS = {"abo": ("vessel", "buoy"), "coco": ("person", "vessel")}
+# label no people. LaRS labels swimmers but not people aboard, so a person found
+# on a boat there counts against lars/person precision (recall is unaffected).
+SOURCE_GROUPS = {
+    "abo": ("vessel", "buoy"),
+    "coco": ("person", "vessel"),
+    "lars": ("person", "vessel", "buoy"),
+    "sds": ("person", "vessel", "buoy"),
+}
 
 
 @dataclass
@@ -899,6 +1294,8 @@ def evaluate(
     results: Dict[str, Dict[str, float]] = {}
     for source, groups in SOURCE_GROUPS.items():
         keys = [k for k, (s, _) in gt.items() if s == source]
+        if not keys:  # a dataset without this source
+            continue
         for group in groups:
             n_gt = n_small = 0
             scored: List[Tuple[float, bool]] = []
