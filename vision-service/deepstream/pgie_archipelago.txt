@@ -1,4 +1,4 @@
-# nvinfer primary GIE config for the archipelago model: YOLO11n fine-tuned from
+# nvinfer primary GIE config for the archipelago model: a YOLO11 fine-tuned from
 # the COCO weights on COCO person/boat images merged with ABOships-PLUS (Finnish
 # archipelago, CC BY 4.0). Selected by detector.model=archipelago in the YAML.
 # Only ONE detection model runs at a time — this config replaces pgie_yolo11n.txt

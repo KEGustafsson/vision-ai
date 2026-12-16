@@ -1,10 +1,14 @@
 # The archipelago model: COCO + ABOships-PLUS
 
-`detector.model: archipelago` is a YOLO11n that keeps everything the default
-COCO model does for this system (people, for man-overboard; boats) and learns
-the Finnish archipelago from ABOships-PLUS: power boats, sailboats, ships and
-seamarks, seen from a boat at water level. It costs the same GPU as `coco`: it
-is the same network at the same input size, with five classes instead of 80.
+`detector.model: archipelago` is a YOLO detector that keeps everything the
+default COCO model does for this system (people, for man-overboard; boats) and
+learns the Finnish archipelago from ABOships-PLUS: power boats, sailboats, ships
+and seamarks, seen from a boat at water level. It has five classes instead of 80.
+
+The training defaults fine-tune YOLO11n, which costs the same GPU as `coco`.
+The model committed in this repository (v11) is a YOLO11s instead, about three
+times the GPU work per frame. Check that the board keeps up before relying on
+it; see [The committed model](#the-committed-model-v11).
 
 It is **not published**: you train it once (a few hours on a desktop GPU) with
 `training/train_archipelago.py`, then copy one file to the boat. It is off
@@ -125,31 +129,43 @@ To try the whole pipeline on a laptop first (any CPU, ~10 minutes, a useless
 model): add `--limit 200 --epochs 2 --teacher-epochs 2 --imgsz 320
 --coco-teacher yolo11n.pt --device cpu` to `all`.
 
-### The committed model (v10)
+### The committed model (v11)
 
 The defaults above give v1, which finds fewer people than the `coco` model. The
-model in this repository (v10) changes two things. It uses 8,000 COCO pictures
-with people instead of 4,000, and it fine-tunes more gently: SGD at learning
-rate 0.002, where Ultralytics' automatic choice is 0.01.
+model in this repository (v11) changes three things:
+
+- It uses 8,000 COCO pictures with people instead of 4,000.
+- It fine-tunes more gently: SGD at learning rate 0.002, where Ultralytics'
+  automatic choice is 0.01.
+- It starts from YOLO11s instead of YOLO11n.
 
 ```bash
 python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
-    --reselect --person-images 8000 --optimizer SGD --lr0 0.002
+    --reselect --person-images 8000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
 ```
 
 `--reselect` picks the COCO pictures with the seed instead of taking the
 recipe's. The val/test pictures come out the same, so the test scores stay
-comparable. The optimizer settings apply to the model only; the ABOships
-teacher keeps the defaults.
+comparable. The optimizer and `--model` settings apply to the model only; the
+ABOships teacher keeps the defaults.
+
+It is the only trial that matches or beats both `coco` and v1 in every
+measured area. The previous model, v10, has the same recipe on YOLO11n: it
+costs the same GPU as `coco` but finds fewer small, distant boats than v1.
+
+YOLO11s is about three times the GPU work of YOLO11n per frame. On a slower
+board such as the Xavier NX, run it at 640. Export it with `export --imgsz 640`
+and set `detector.imgsz: 640`. The 640 file and the steps to install, check
+and roll back are in
+[training/archipelago_models/v11/](../training/archipelago_models/v11/README.md).
 
 `train` also takes two more options:
 
 - `--freeze N` keeps the first N layers fixed.
 - `--distill WEIGHTS` distils features from a larger COCO model.
 
-In the trials, both kept people but lost small, distant boats. The trials and
-v10's full evaluation are in
-[training/archipelago_models/v10/](../training/archipelago_models/v10/README.md).
+In the trials, both kept people but lost small, distant boats. Every trial and
+its evaluation is listed in the v11 README.
 
 ## Optional extra sources: people in the water
 

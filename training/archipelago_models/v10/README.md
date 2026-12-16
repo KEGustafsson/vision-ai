@@ -1,10 +1,12 @@
-# archipelago v10: the model to use
+# archipelago v10 (YOLO11n), replaced by v11
 
-These are the files at `vision-service/deepstream/archipelago.onnx` and
-`vision-service/models/archipelago.pt`; they replace v1's. They are not
-selected by default: `detector.model` stays `coco` until you set
-`VISION_DETECTOR_MODEL=archipelago`
-(see [Use it](../../../docs/training-archipelago.md#use-it)).
+> **Replaced by [v11](../v11/README.md)**, a YOLO11s that matches or beats
+> `coco` and v1 everywhere. v10's weights remain in git history at commit
+> `9812f57`. v10 is the fallback if v11 is too heavy for the board: it costs
+> the same GPU as `coco`.
+
+v10's files were the ones at `vision-service/deepstream/archipelago.onnx` and
+`vision-service/models/archipelago.pt`.
 
 Its `coco/person` recall is above the `coco` model's (0.673 against 0.653),
 which the doc requires before the model is used. Two things are still worse than
