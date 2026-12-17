@@ -10,7 +10,8 @@ STEPS (each a subcommand; `all` runs them in order)
   fetch-coco  COCO 2017 annotations, then only the images we use (~1 GB, not 19);
               --water-scenes draws the people images from pictures at the water
   prepare     merge ABOships-PLUS and COCO into one YOLO dataset; ABOships-PLUS
-              keeps its published per-image split, which is not video-disjoint
+              is split by recording day (--abo-split published: its own split,
+              which is not video-disjoint)
               (reads the ABOships-PLUS zip directly, extracting only the
               images it needs); --seadronessee adds swimmers from SeaDronesSee
               (CC0) as full-resolution crops, --lars adds LaRS (private only)
@@ -57,6 +58,8 @@ DEFAULT_WORK = TRAINING_DIR / "_archipelago"
 RECIPE_DIR = TRAINING_DIR / "archipelago_recipe"
 COCO_RECIPE = RECIPE_DIR / "coco_selection.json"
 ABO_RECIPE = RECIPE_DIR / "aboships_plus_splits.json"
+# ABOships-PLUS split by recording day (abo-day-split writes it from ABO_RECIPE).
+ABO_DAY_RECIPE = RECIPE_DIR / "aboships_plus_day_splits.json"
 
 sys.path.insert(0, str(TRAINING_DIR))
 import archipelago_data as ad  # noqa: E402
@@ -340,6 +343,10 @@ def _read_abo(args) -> List[ad.ImageRecord]:
             unique.append(r)
     ad.assign_splits(unique, seed=args.seed)
     _check_abo_recipe(unique)
+    if getattr(args, "abo_split", "day") == "day":
+        _apply_day_split(unique)
+    else:
+        print("  ABOships-PLUS keeps its published split (not video-disjoint)")
     unique = _limit(unique, args.limit)
     if extract:
         extract([r.path for r in unique])
@@ -366,6 +373,60 @@ def _check_abo_recipe(records: Sequence[ad.ImageRecord]) -> None:
             f"{extra} not in the recipe, {moved} in another split (expected with --limit "
             "or another release)"
         )
+
+
+def _apply_day_split(records: Sequence[ad.ImageRecord]) -> None:
+    """Move every ABOships-PLUS frame to its recording day's split (ABO_DAY_RECIPE).
+
+    The published split puts neighbouring frames of one day's recording in train
+    and test, so test frames have near-copies in training. Here each day is in
+    exactly one split. Days the recipe does not list (another release) are
+    split by a stable hash of the day, still whole.
+    """
+    recipe = json.loads(ABO_DAY_RECIPE.read_text())
+    where = {day: split for split, days in recipe["splits"].items() for day in days}
+    unknown: Dict[str, List[ad.ImageRecord]] = {}
+    for r in records:
+        r.group = ad.recording_day(r.path.name)
+        if r.group in where:
+            r.split = where[r.group]
+        else:
+            unknown.setdefault(r.group, []).append(r)
+    for day, recs in unknown.items():
+        b = ad._bucket(f"abo-day:{day}", EVAL_SPLIT_SEED)
+        split = "train" if b < 0.70 else "val" if b < 0.85 else "test"
+        for r in recs:
+            r.split = split
+    note = f"; {len(unknown)} days not in the recipe split by hash" if unknown else ""
+    print(f"  ABOships-PLUS split by recording day ({ABO_DAY_RECIPE.name}){note}")
+
+
+def cmd_abo_day_split(args) -> None:
+    """Write ABO_DAY_RECIPE: the published ABOships-PLUS images, split by day."""
+    names = [n for v in json.loads(ABO_RECIPE.read_text())["splits"].values() for n in v]
+    sizes: Dict[str, int] = {}
+    for n in names:
+        day = ad.recording_day(n)
+        sizes[day] = sizes.get(day, 0) + 1
+    splits = ad.group_split(sizes, seed=args.seed)
+    frames = {s: sum(sizes[d] for d in days) for s, days in splits.items()}
+    recipe = {
+        "about": "ABOships-PLUS (see aboships_plus_splits.json) split by recording day: "
+        "every frame of a day is in one split, so no test frame has a near-copy in "
+        "training. prepare uses it by default (--abo-split day); --abo-split published "
+        "keeps the dataset's own split, on which the committed models were scored. "
+        "Written by train_archipelago.py abo-day-split.",
+        "source": ABO_RECIPE.name,
+        "method": "whole days; test then val chosen closest to 15% / 15% of frames",
+        "seed": args.seed,
+        "frames": frames,
+        "splits": splits,
+    }
+    args.out.write_text(json.dumps(recipe, indent=1) + "\n")
+    print(
+        f"wrote {args.out}: "
+        + ", ".join(f"{s} {len(d)} days / {frames[s]} frames" for s, d in splits.items())
+    )
 
 
 def _limit(records: List[ad.ImageRecord], limit: int) -> List[ad.ImageRecord]:
@@ -525,7 +586,9 @@ def cmd_prepare(args) -> None:
                 "wrote; refusing to overwrite it"
             )
         shutil.rmtree(args.data)
-    manifest = ad.write_dataset(records, args.data, copy=args.copy)
+    manifest = ad.write_dataset(
+        records, args.data, copy=args.copy, meta={"abo_split": getattr(args, "abo_split", "day")}
+    )
     print(f"\nwrote {args.data}  ({len(manifest['images'])} images)")
     print(_table(ad.class_counts(manifest["images"])))
     no_person = all(e["source"] != "coco" for e in manifest["images"])
@@ -1013,6 +1076,16 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     )
     p.set_defaults(func=cmd_fetch_coco)
 
+    def abo_split_arg(p) -> None:
+        p.add_argument(
+            "--abo-split",
+            choices=("day", "published"),
+            default="day",
+            help="ABOships-PLUS split: by recording day (default: no test frame has a "
+            "near-copy in training) or as published (not video-disjoint; the committed "
+            "models were scored on it)",
+        )
+
     p = sub.add_parser("prepare", help="merge ABOships-PLUS, COCO (and LaRS, SeaDronesSee)")
     common(p, "data", "coco", "limit")
     p.add_argument("--abo", type=Path, required=True, help="ABOships-PLUS.zip or its folder")
@@ -1022,6 +1095,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="where to extract from the zip " "(default WORK/aboships-plus)",
     )
     p.add_argument("--copy", action="store_true", help="copy images instead of symlinking")
+    abo_split_arg(p)
     p.add_argument(
         "--lars",
         type=Path,
@@ -1030,6 +1104,13 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     )
     sds_args(p)
     p.set_defaults(func=cmd_prepare)
+
+    p = sub.add_parser(
+        "abo-day-split", help="write the recipe's ABOships-PLUS split by recording day"
+    )
+    p.add_argument("--seed", type=int, default=EVAL_SPLIT_SEED, help="breaks ties only")
+    p.add_argument("--out", type=Path, default=ABO_DAY_RECIPE)
+    p.set_defaults(func=cmd_abo_day_split)
 
     p = sub.add_parser("teacher", help="train the ABOships-only teacher")
     common(p, "data", "device", "train")
@@ -1082,6 +1163,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     common(p, "data", "coco", "limit", "device", "train", "harmonize")
     p.add_argument("--abo", type=Path, required=True)
     p.add_argument("--abo-extract", type=Path)
+    abo_split_arg(p)
     p.add_argument("--lars", type=Path, help="also train on LaRS (see prepare --help)")
     sds_args(p)
     p.add_argument("--copy", action="store_true")

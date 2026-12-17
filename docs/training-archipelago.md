@@ -74,12 +74,18 @@ left alone).
 
 Three further rules:
 
-- **Splits.** ABOships-PLUS frames are 15 s apart from whole-day videos. Its
-  published split is used as is, since every score here is measured on it, but
-  it is **not video-disjoint**: neighbouring frames of one video can be in both
-  train and test, so ABOships test scores are somewhat optimistic. Sources
-  without a published split are grouped by video, so near-copies of a test
-  frame never end up in training.
+- **Splits.** ABOships-PLUS frames are 15 s apart, cut from whole-day
+  recordings, so frames of one day look alike. By default (`--abo-split day`)
+  each recording day is in exactly one split
+  (`archipelago_recipe/aboships_plus_day_splits.json`: 9 days train, 2 val,
+  2 test, 70/15/15 of the frames), so no test frame has a near-copy in
+  training. `abo-day-split` rewrites that file. `--abo-split published` keeps
+  the dataset's own split instead, which is **not video-disjoint**:
+  neighbouring frames of one day can be in both train and test, so its
+  ABOships scores are optimistic. The committed models (v1 to v12) were trained
+  and scored on the published split; pass `--abo-split published` to reproduce
+  them. Scores on the two splits are not comparable. Other sources without a
+  published split are grouped by video or scene.
 - **Rare classes are repeated** (repeat-factor sampling): a class in fewer than
   30% of training images is seen more often, about twice for buoys.
 - **Image sizes come from the files.** ABOships-PLUS's annotation files state
@@ -152,10 +158,12 @@ model in this repository (v11) changes three things:
 
 ```bash
 python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
+    --abo-split published \
     --reselect --person-images 8000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
 ```
 
-`--reselect` picks the COCO pictures with the seed instead of taking the
+`--abo-split published` reproduces its scores; leave it out to train on the
+day split. `--reselect` picks the COCO pictures with the seed instead of taking the
 recipe's. The val/test pictures come out the same, so the test scores stay
 comparable. The optimizer and `--model` settings apply to the model only; the
 ABOships teacher keeps the defaults.

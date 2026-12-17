@@ -1223,3 +1223,75 @@ def test_reselect_writes_a_selection_in_the_recipes_shape(tmp_path, monkeypatch)
     assert len(new["images"]["train2017"]) == 5 and len(new["images"]["val2017"]) == 3
     selection = json.loads((coco / "selection.json").read_text())  # prepare's, cut by --limit
     assert len(selection["train2017"]) == 2
+
+
+# ── ABOships-PLUS split by recording day ───────────────────────────────────────
+def test_recording_day_groups_the_pieces_of_one_days_recording():
+    assert ad.recording_day("201806260750_003.png") == "20180626"
+    assert ad.recording_day("201806260801_000.png") == "20180626"
+    assert ad.recording_day("harbour_clip_12.jpg") == "harbour_clip"
+
+
+def test_group_split_keeps_groups_whole_and_near_the_ratios():
+    sizes = {f"d{i:02d}": 400 + 37 * i for i in range(13)}
+    split = ad.group_split(sizes)
+    days = [d for s in ad.SPLITS for d in split[s]]
+    assert sorted(days) == sorted(sizes)  # every group once, none split
+    total = sum(sizes.values())
+    share = {s: sum(sizes[d] for d in split[s]) / total for s in ad.SPLITS}
+    assert abs(share["test"] - 0.15) < 0.03 and abs(share["val"] - 0.15) < 0.03
+    assert ad.group_split(sizes) == split  # stable
+    many = {f"v{i:03d}": 40 + i % 9 for i in range(200)}  # the dealing path
+    split = ad.group_split(many)
+    assert sorted(d for s in ad.SPLITS for d in split[s]) == sorted(many)
+    total = sum(many.values())
+    assert abs(sum(many[d] for d in split["test"]) / total - 0.15) < 0.02
+
+
+def test_committed_day_split_is_disjoint_and_matches_its_generator(tmp_path):
+    import train_archipelago as ta
+
+    recipe = json.loads(ta.ABO_DAY_RECIPE.read_text())
+    splits = recipe["splits"]
+    days = [d for s in ad.SPLITS for d in splits[s]]
+    assert len(days) == len(set(days))  # no day in two splits
+    published = json.loads(ta.ABO_RECIPE.read_text())["splits"]
+    every = {ad.recording_day(n) for v in published.values() for n in v}
+    assert set(days) == every
+    out = tmp_path / "day.json"
+    ta.cmd_abo_day_split(argparse.Namespace(seed=recipe["seed"], out=out))
+    assert json.loads(out.read_text()) == recipe  # regenerating gives the committed file
+
+
+def _abo_record(name, split):
+    return ad.ImageRecord(
+        key=name, source="abo", path=Path("/x") / name, width=10, height=10, boxes=[], split=split
+    )
+
+
+def test_day_split_moves_whole_days_and_published_keeps_the_dataset_split():
+    import train_archipelago as ta
+
+    splits = json.loads(ta.ABO_DAY_RECIPE.read_text())["splits"]
+    test_day, train_day = splits["test"][0], splits["train"][0]
+    recs = [
+        _abo_record(f"{test_day}0750_001.png", "train"),  # published: train
+        _abo_record(f"{test_day}1210_007.png", "test"),
+        _abo_record(f"{train_day}0801_000.png", "test"),
+        _abo_record("209901010000_001.png", "val"),  # a day the recipe lacks
+        _abo_record("209901010012_002.png", "train"),
+    ]
+    ta._apply_day_split(recs)
+    assert [r.split for r in recs[:3]] == ["test", "test", "train"]
+    assert recs[3].split == recs[4].split  # an unknown day still stays whole
+    assert {r.group for r in recs[:2]} == {test_day}
+
+
+def test_prepare_and_all_split_by_day_unless_told_published(monkeypatch):
+    import train_archipelago as ta
+
+    seen = []
+    monkeypatch.setattr(ta, "cmd_prepare", lambda a: seen.append(a.abo_split))
+    ta.main(["prepare", "--abo", "x.zip"])
+    ta.main(["prepare", "--abo", "x.zip", "--abo-split", "published"])
+    assert seen == ["day", "published"]

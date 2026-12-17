@@ -1,0 +1,32 @@
+{
+ "about": "ABOships-PLUS (see aboships_plus_splits.json) split by recording day: every frame of a day is in one split, so no test frame has a near-copy in training. prepare uses it by default (--abo-split day); --abo-split published keeps the dataset's own split, on which the committed models were scored. Written by train_archipelago.py abo-day-split.",
+ "source": "aboships_plus_splits.json",
+ "method": "whole days; test then val chosen closest to 15% / 15% of frames",
+ "seed": 0,
+ "frames": {
+  "train": 5864,
+  "val": 1253,
+  "test": 1260
+ },
+ "splits": {
+  "train": [
+   "20180626",
+   "20180629",
+   "20180701",
+   "20180703",
+   "20180704",
+   "20180705",
+   "20180706",
+   "20180707",
+   "20180708"
+  ],
+  "val": [
+   "20180627",
+   "20180628"
+  ],
+  "test": [
+   "20180630",
+   "20180702"
+  ]
+ }
+}

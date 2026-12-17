@@ -34,7 +34,7 @@ SGD at learning rate 0.002, where Ultralytics' automatic choice is MuSGD at
 
 ```bash
 python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
-    --reselect --person-images 8000 --optimizer SGD --lr0 0.002
+    --abo-split published --reselect --person-images 8000 --optimizer SGD --lr0 0.002
 ```
 
 The ABOships teacher was v1's, trained with the defaults. The run used

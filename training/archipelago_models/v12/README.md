@@ -34,7 +34,7 @@ frozen), on the default recipe with 16,000 COCO pictures with people:
 
 ```bash
 python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
-    --reselect --person-images 16000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
+    --abo-split published --reselect --person-images 16000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
 ```
 
 The ABOships teacher was v1's, trained with the defaults. The run used
@@ -47,6 +47,10 @@ The test images are v1's: the training data does not overlap them. v11's rows
 come from `../v11/evaluation_test.json`. The ABOships-PLUS split is the published one,
 which is not video-disjoint: neighbouring frames of one video can be in both
 train and test, so the ABOships rows are somewhat optimistic.
+
+To reproduce these numbers, prepare with `--abo-split published` (as in the
+command above). New datasets split ABOships-PLUS by recording day by default;
+scores on that split are not comparable with these.
 
 | Row | Model | ap50 | recall | precision | small_recall | type_acc |
 |---|---|---|---|---|---|---|

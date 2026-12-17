@@ -30,10 +30,10 @@ to a YOLO trainer, which has no ignore label. A COCO-trained teacher finds the
 people (and small boats) ABOships omits; an ABOships-trained teacher gives COCO
 boats a type and finds buoys.
 
-The rest: splits (ABOships-PLUS keeps its published per-image split, which is
-not video-disjoint: neighbouring frames of one video can sit in train and test;
-the splits made here, for SeaDronesSee, LaRS and data without a published split,
-keep each video or scene in one split), repeat-factor sampling (rare classes
+The rest: splits (ABOships-PLUS by recording day by default, see
+recording_day/group_split, since its published per-image split is not
+video-disjoint; the splits made here for SeaDronesSee, LaRS and data without a
+published split keep each video or scene in one split), repeat-factor sampling (rare classes
 such as buoy are seen more often in training), and an evaluation that scores
 each source only on the classes it actually labels, so models with different
 class sets compare fairly.
@@ -668,9 +668,8 @@ def assign_splits(
     """Give every record without a split one, keeping each video in one split.
 
     Records that already have a split keep it: ABOships-PLUS's published
-    train/val/test files set one for every image, so its split is used as
-    published, and that split is not video-disjoint (neighbouring frames of one
-    video can be in train and test). This applies only to frames read without a
+    train/val/test files set one for every image (prepare then moves its frames
+    to the recording-day split, unless --abo-split published). This applies only to frames read without a
     split (an annotation file whose name names none). Such frames are 15 s apart
     from whole-day videos: neighbours look alike, so a frame-level random split
     would put near-copies of test frames in training and overstate accuracy.
@@ -692,6 +691,60 @@ def assign_splits(
     for r in todo:
         b = _bucket(f"{r.source}:{r.group}", seed)
         r.split = "train" if b < train else "val" if b < train + val else "test"
+
+
+_DAY = re.compile(r"^(\d{8})\d{4}")
+
+
+def recording_day(name: str) -> str:
+    """The day an ABOships-PLUS frame was recorded (``201806260801_003.png`` ->
+    ``20180626``). Its "videos" are consecutive ~12 min pieces of one day's
+    recording, so frames of one day look alike across pieces. Names without a
+    date fall back to :func:`sequence_key`."""
+    m = _DAY.match(Path(name).stem)
+    return m.group(1) if m else sequence_key(name)
+
+
+def group_split(
+    sizes: Dict[str, int], ratios: Tuple[float, float] = (0.70, 0.15), seed: int = 0
+) -> Dict[str, List[str]]:
+    """Put whole groups in train/val/test, as close to ``ratios`` by size as they go.
+
+    ``sizes`` maps each group (a recording day, say) to its number of frames.
+    With up to 20 groups every choice is tried: first the test groups whose
+    frames come closest to the test share, then from the rest the val groups
+    closest to the val share; the rest train. Ties go to a stable hash of the
+    choice and ``seed``. With more groups they are dealt, in hash order, to
+    whichever split is furthest below its share. No group is ever split.
+    """
+    names = sorted(sizes)
+    total = sum(sizes.values())
+    want = {"train": ratios[0] * total, "val": ratios[1] * total}
+    want["test"] = total - want["train"] - want["val"]
+    if len(names) <= 20:
+
+        def closest(pool: List[str], target: float) -> List[str]:
+            best: Tuple[float, float] = (math.inf, math.inf)
+            pick: List[str] = []
+            for mask in range(1, 1 << len(pool)):
+                chosen = [g for i, g in enumerate(pool) if mask >> i & 1]
+                key = (abs(sum(sizes[g] for g in chosen) - target), _bucket(",".join(chosen), seed))
+                if key < best:
+                    best, pick = key, chosen
+            return pick
+
+        test = closest(names, want["test"])
+        rest = [g for g in names if g not in test]
+        val = closest(rest, want["val"])
+        train = [g for g in rest if g not in val]
+        return {"train": train, "val": sorted(val), "test": sorted(test)}
+    got = {s: 0 for s in SPLITS}
+    out: Dict[str, List[str]] = {s: [] for s in SPLITS}
+    for g in sorted(names, key=lambda g: _bucket(g, seed)):
+        s = max(SPLITS, key=lambda s: want[s] - got[s])
+        out[s].append(g)
+        got[s] += sizes[g]
+    return {s: sorted(v) for s, v in out.items()}
 
 
 def split_coco_val(records: Sequence[ImageRecord], seed: int = 0) -> None:
@@ -838,7 +891,9 @@ def _place(src: Path, dest: Path, copy: bool) -> None:
         os.symlink(Path(src).resolve(), dest)
 
 
-def write_dataset(records: Sequence[ImageRecord], out: Path, copy: bool = False) -> dict:
+def write_dataset(
+    records: Sequence[ImageRecord], out: Path, copy: bool = False, meta: Optional[dict] = None
+) -> dict:
     """Write images/, labels/, manifest.json and data.yaml under ``out``.
 
     Images are symlinked (or copied with ``copy``). The manifest keeps every
@@ -882,7 +937,7 @@ def write_dataset(records: Sequence[ImageRecord], out: Path, copy: bool = False)
             entries[-1]["ignore"] = [
                 [round(b.x1, 2), round(b.y1, 2), round(b.x2, 2), round(b.y2, 2)] for b in r.ignore
             ]
-    manifest = {"classes": CLASS_NAMES, "copy": copy, "images": entries}
+    manifest = {"classes": CLASS_NAMES, "copy": copy, **(meta or {}), "images": entries}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
     write_data_yaml(out, train="images/train")
     return manifest
