@@ -1,5 +1,5 @@
 {
- "about": "COCO 2017 images used for the archipelago model: every image with a boat plus people images (half with a person under 1% of the frame). Regenerate with train_archipelago.py fetch-coco --reselect (and copy WORK/coco/selection.json here).",
+ "about": "COCO 2017 images used for the archipelago model: every image with a boat plus people images (half with a person under 1% of the frame). Regenerate with train_archipelago.py fetch-coco --reselect, which writes WORK/coco/coco_selection.json in this file's shape: copy that over this file. Not WORK/coco/selection.json: that holds only the image lists prepare reads (cut by --limit), without params and annotations.",
  "params": {
   "person_images": 4000,
   "val_person_images": 500,

@@ -6,15 +6,15 @@
    "precision": 0.3623240707325875,
    "recall": 0.21619293712316967,
    "small_recall": 0.07679738562091504,
-   "type_acc": NaN
+   "type_acc": null
   },
   "abo/buoy": {
    "n_gt": 371,
    "ap50": 0.0,
-   "precision": NaN,
+   "precision": null,
    "recall": 0.0,
    "small_recall": 0.0,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/person": {
    "n_gt": 1106,
@@ -22,7 +22,7 @@
    "precision": 0.894393741851369,
    "recall": 0.620253164556962,
    "small_recall": 0.26420454545454547,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/vessel": {
    "n_gt": 141,
@@ -30,7 +30,7 @@
    "precision": 0.7058823529411765,
    "recall": 0.2553191489361702,
    "small_recall": 0.04,
-   "type_acc": NaN
+   "type_acc": null
   }
  },
  "archipelago-v1=runs/archipelago/weights/best.pt": {
@@ -48,7 +48,7 @@
    "precision": 0.7979094076655052,
    "recall": 0.6172506738544474,
    "small_recall": 0.5627240143369175,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/person": {
    "n_gt": 1106,
@@ -56,7 +56,7 @@
    "precision": 0.8468586387434555,
    "recall": 0.5849909584086799,
    "small_recall": 0.2528409090909091,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/vessel": {
    "n_gt": 141,
@@ -82,7 +82,7 @@
    "precision": 0.7530864197530864,
    "recall": 0.6576819407008087,
    "small_recall": 0.6057347670250897,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/person": {
    "n_gt": 1106,
@@ -90,7 +90,7 @@
    "precision": 0.8374070138150903,
    "recall": 0.7124773960216998,
    "small_recall": 0.4460227272727273,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/vessel": {
    "n_gt": 141,
@@ -108,23 +108,23 @@
    "precision": 0.5151821862348178,
    "recall": 0.10960378983634797,
    "small_recall": 0.008986928104575163,
-   "type_acc": NaN
+   "type_acc": null
   },
   "abo/buoy": {
    "n_gt": 371,
    "ap50": 0.0,
-   "precision": NaN,
+   "precision": null,
    "recall": 0.0,
    "small_recall": 0.0,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/person": {
    "n_gt": 1106,
    "ap50": 0.0,
-   "precision": NaN,
+   "precision": null,
    "recall": 0.0,
    "small_recall": 0.0,
-   "type_acc": NaN
+   "type_acc": null
   },
   "coco/vessel": {
    "n_gt": 141,
@@ -132,7 +132,7 @@
    "precision": 0.07717041800643087,
    "recall": 0.1702127659574468,
    "small_recall": 0.02,
-   "type_acc": NaN
+   "type_acc": null
   }
  }
 }

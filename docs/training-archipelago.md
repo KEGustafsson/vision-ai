@@ -36,7 +36,9 @@ until you select it.
 Which images are used is fixed by the **data recipe** in
 `training/archipelago_recipe/` (text, a few hundred KB, committed): the COCO
 selection, the ABOships-PLUS split lists, and both archives' checksums. Every
-run builds the same dataset; `fetch-coco --reselect` makes a new selection.
+run builds the same dataset. `fetch-coco --reselect` makes a new selection and
+writes it in the recipe's shape to `WORK/coco/coco_selection.json`; copy that
+file over the recipe's to adopt it.
 
 ## Why it is not a plain merge
 
@@ -72,9 +74,12 @@ left alone).
 
 Three further rules:
 
-- **Splits keep each video together.** ABOships-PLUS frames are 15 s apart from
-  whole-day videos; its own split is used as published. Without one, frames are
-  grouped by video, so near-copies of a test frame never end up in training.
+- **Splits.** ABOships-PLUS frames are 15 s apart from whole-day videos. Its
+  published split is used as is, since every score here is measured on it, but
+  it is **not video-disjoint**: neighbouring frames of one video can be in both
+  train and test, so ABOships test scores are somewhat optimistic. Sources
+  without a published split are grouped by video, so near-copies of a test
+  frame never end up in training.
 - **Rare classes are repeated** (repeat-factor sampling): a class in fewer than
   30% of training images is seen more often, about twice for buoys.
 - **Image sizes come from the files.** ABOships-PLUS's annotation files state
@@ -104,9 +109,10 @@ python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --
 ```
 
 That runs every step below and ends with the comparison table. Everything
-lands under `training/_archipelago/` (git-ignored); the model is exported to
-`vision-service/deepstream/archipelago.onnx` and `vision-service/models/archipelago.pt`.
-The steps one by one, for re-running a part or changing settings:
+lands under `training/_archipelago/` (git-ignored), the exported model too
+(`export/archipelago.onnx` and `export/archipelago.pt`): nothing is written into
+`vision-service/` unless you pass `--out` and `--pt-out`, as in the `export`
+step below. The steps one by one, for re-running a part or changing settings:
 
 ```bash
 python3 training/train_archipelago.py fetch-coco
@@ -115,7 +121,8 @@ python3 training/train_archipelago.py teacher --device 0
 python3 training/train_archipelago.py harmonize --device 0 \
     --abo-teacher training/_archipelago/runs/teacher/weights/best.pt
 python3 training/train_archipelago.py train --device 0
-python3 training/train_archipelago.py export
+python3 training/train_archipelago.py export \
+    --out vision-service/deepstream/archipelago.onnx --pt-out vision-service/models/archipelago.pt
 python3 training/train_archipelago.py evaluate --device 0 \
     --model coco=yolo11n.pt \
     --model archipelago=training/_archipelago/runs/archipelago/weights/best.pt
@@ -123,11 +130,15 @@ python3 training/train_archipelago.py evaluate --device 0 \
 
 `prepare` reads the zip directly and extracts only the images it uses.
 `harmonize` and `train` can be re-run with other settings without preparing
-again: each starts from the labels `prepare` wrote.
+again: each starts from the labels `prepare` wrote. A `harmonize` that stops
+part way leaves a `.harmonize_incomplete` marker, and `train` refuses to run
+until `harmonize` has been run again to the end.
 
 To try the whole pipeline on a laptop first (any CPU, ~10 minutes, a useless
 model): add `--limit 200 --epochs 2 --teacher-epochs 2 --imgsz 320
---coco-teacher yolo11n.pt --device cpu` to `all`.
+--coco-teacher yolo11n.pt --device cpu` to `all`. Without `--out`/`--pt-out`
+the useless model stays in the work folder; add `--work DIR` to keep it apart
+from a real run as well.
 
 ### The committed model (v11)
 
@@ -168,7 +179,8 @@ LaRS swimmers.
 `train` also takes two more options:
 
 - `--freeze N` keeps the first N layers fixed.
-- `--distill WEIGHTS` distils features from a larger COCO model.
+- `--distill WEIGHTS` distils features from a larger COCO model. It needs an
+  Ultralytics release with distillation; that is checked before any step runs.
 
 In the trials, both kept people but lost small, distant boats. Every trial and
 its evaluation is listed in the v11 README.
@@ -205,6 +217,9 @@ sources add people in the water to `prepare` (or `all`):
   from many waters with swimmers, paddle boards and buoys. Its val split and 20%
   of its train scenes are held out as test. **Non-commercial, no sharing: a
   model trained with it must not be published or put in an image.**
+  `training/evaluate_lars.py` scores models on LaRS; its `--splits` default,
+  `train,val`, is only for models that never saw LaRS: score a model trained
+  with `--lars` with `--splits val`.
 
 ## Before using it on the boat
 
@@ -215,7 +230,7 @@ sources add people in the water to `prepare` (or `all`):
 | `ap50` | average precision at IoU 0.5 over all confidences |
 | `recall`, `precision` | at the deployed confidence (`--conf`, 0.35) |
 | `small_recall` | recall on objects under 32×32 px: distant targets |
-| `type_acc` | for vessels found, how often power/sail/ship was right |
+| `type_acc` | for vessels found, how often boat/sailboat/ship was right; only on ABOships-PLUS, whose vessels have a type (null elsewhere) |
 
 Each source is scored only on what it labels (ABOships: vessel, buoy; COCO:
 person, vessel), and vessels are matched regardless of type, so `coco` and
@@ -228,25 +243,51 @@ missing people. Then confirm on the water with the
 
 ## Use it
 
-**DeepStream** (Orin or Xavier). The `deepstream` volume keeps files you add
-across image updates:
+The published images never contain the archipelago model (its weights are kept
+out of the Docker build context): you copy it in. `archipelago.onnx` and
+`archipelago.pt` are your export, or the committed v11 files in
+`vision-service/deepstream/` and `vision-service/models/`.
+
+**DeepStream** (Orin or Xavier), release images (`deploy/`
+`docker-compose.deepstream.yml` or `docker-compose.deepstream-xavier.yml`).
+Copy the ONNX into the `deepstream` volume and select it in the `.env` next to
+the compose file:
 
 ```bash
 docker compose -f docker-compose.deepstream.yml cp \
-  vision-service/deepstream/archipelago.onnx vision-service:/opt/vision-service/deepstream/
+  archipelago.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
+echo "VISION_DETECTOR_MODEL=archipelago" >> .env
+docker compose -f docker-compose.deepstream.yml up -d
+```
+
+An image update refreshes the volume only with files the image ships, so your
+`archipelago.onnx` stays; its engine is removed and rebuilt on the next start.
+
+Source build (repository-root `docker-compose.deepstream.yml` or
+`docker-compose.deepstream.xavier.yml`): those bind-mount
+`vision-service/deepstream/`, so the file only has to be there (export with
+`--out vision-service/deepstream/archipelago.onnx`). Select it in the
+repository-root `.env`:
+
+```bash
 echo "VISION_DETECTOR_MODEL=archipelago" >> .env
 docker compose -f docker-compose.deepstream.yml up -d
 ```
 
 The first start builds the TensorRT engine (minutes). Export at the
-`detector.imgsz` the container uses (768; `export --imgsz`).
+`detector.imgsz` the container uses (768; `export --imgsz`). Instead of `.env`
+you can set `detector.model: archipelago` in a mounted `config/deepstream.yaml`;
+an unset `VISION_DETECTOR_MODEL` leaves the YAML's choice.
 
-**TensorRT** (`jetson`): copy `archipelago.pt` into the `models` volume the same
-way, build its engine there, and select both in `.env`:
+**TensorRT** (`jetson`): put `archipelago.pt` in the models directory, build
+its engine there, and select both in `.env`. With the release
+`deploy/docker-compose.jetson.yml`, copy it into the `models` volume first (that
+volume is per release, so copy it again after an update); the source build
+bind-mounts `vision-service/models/`, so skip the `cp`:
 
 ```bash
 docker compose -f docker-compose.jetson.yml cp \
-  vision-service/models/archipelago.pt vision-service:/opt/vision-service/models/
+  archipelago.pt vision-service:/opt/vision-service/models/
 docker compose -f docker-compose.jetson.yml run --rm vision-service \
   python3 scripts/export_engine.py --weights models/archipelago.pt --imgsz 640 \
     --out models/archipelago.engine
@@ -257,8 +298,9 @@ docker compose -f docker-compose.jetson.yml up -d
 (`--imgsz 640` is `detector.imgsz` in the jetson config; a model trained at 768
 runs fine at 640.)
 
-**CPU**: uncomment the `archipelago.pt` mount in `docker-compose.cpu.yml` and set
-`VISION_DETECTOR_MODEL=archipelago` and `VISION_MODEL_PT=archipelago.pt`.
+**CPU** (release `deploy/docker-compose.cpu.yml`): put `archipelago.pt` next to
+the compose file, uncomment its mount and set `VISION_DETECTOR_MODEL=archipelago`
+and `VISION_MODEL_PT=archipelago.pt` in `.env`.
 
 Switch back by removing the lines from `.env`.
 

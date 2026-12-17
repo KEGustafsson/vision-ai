@@ -21,7 +21,11 @@ Each LaRS category is scored against the predictions of its group (a swimmer
 against person detections, a paddle board against vessel detections...), with
 the model's finer type ignored, as in train_archipelago.py evaluate. `any` is
 recall against every prediction whatever its class: whether the object was
-seen at all. Train and val are both used: neither split was seen by any model.
+seen at all. Train and val are both used by default (--splits train,val):
+neither was seen by a model trained without LaRS. A model trained with
+`train_archipelago.py prepare --lars` saw LaRS train images, so score it with
+--splits val only (its LaRS val images are all in its test split). Undefined
+scores (no object of a kind) are written as null.
 """
 
 from __future__ import annotations
@@ -70,12 +74,20 @@ def _extract(root: Path) -> None:
         done.write_text("ok\n")
 
 
-def read_lars(root: Path) -> Dict[str, Tuple[Path, List[ad.Box], List[str]]]:
-    """image key → (image path, boxes, their LaRS category names), for train + val."""
+SPLITS = ("train", "val")
+
+
+def read_lars(
+    root: Path, splits: Sequence[str] = SPLITS
+) -> Dict[str, Tuple[Path, List[ad.Box], List[str]]]:
+    """image key → (image path, boxes, their LaRS category names), for ``splits``."""
     _extract(root)
-    anns = _find(root, "panoptic_annotations.json")
+    anns = [p for p in _find(root, "panoptic_annotations.json") if p.parent.name in splits]
     if not anns:
-        raise SystemExit(f"no panoptic_annotations.json under {root}: extract the LaRS zips there")
+        raise SystemExit(
+            f"no {'/'.join(splits)} panoptic_annotations.json under {root}: "
+            "extract the LaRS zips there"
+        )
     images = {p.name: p for ext in ("*.jpg", "*.png") for p in _find(root, ext)}
     out: Dict[str, Tuple[Path, List[ad.Box], List[str]]] = {}
     for ann_file in anns:
@@ -223,6 +235,14 @@ def score(
     return out
 
 
+def _splits(text: str) -> Tuple[str, ...]:
+    """--splits: a comma-separated subset of train,val, in LaRS's order."""
+    got = {s.strip() for s in text.split(",") if s.strip()}
+    if not got or not got <= set(SPLITS):
+        raise argparse.ArgumentTypeError(f"{text!r}: give train,val or val (or train)")
+    return tuple(s for s in SPLITS if s in got)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -236,16 +256,27 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     )
     ap.add_argument("--device", default="0")
     ap.add_argument("--conf", type=float, default=0.35, help="the deployed confidence")
-    ap.add_argument("--out", type=Path, help="default LARS/evaluation_lars.json")
+    ap.add_argument(
+        "--splits",
+        type=_splits,
+        default=SPLITS,
+        help="LaRS splits to score: train,val (default) or val. A checkpoint trained "
+        "with LaRS (prepare --lars) saw LaRS train: it must use --splits val",
+    )
+    ap.add_argument(
+        "--out",
+        type=Path,
+        help="default LARS/evaluation_lars.json (LARS/evaluation_lars_val.json with --splits val)",
+    )
     args = ap.parse_args(argv)
 
-    print(f"reading LaRS from {args.lars}")
-    gt = read_lars(args.lars.resolve())
+    print(f"reading LaRS from {args.lars} ({'+'.join(args.splits)})")
+    gt = read_lars(args.lars.resolve(), args.splits)
     paths = sorted(str(p) for p, _, _ in gt.values())
     report = {spec: score(gt, predict(spec, paths, args.device), args.conf) for spec in args.model}
 
     metrics = ("n_gt", "ap50", "recall", "precision", "small_recall", ANY)
-    print(f"\nLaRS train+val, {len(gt)} images; recall/precision at conf {args.conf}")
+    print(f"\nLaRS {'+'.join(args.splits)}, {len(gt)} images; recall/precision at conf {args.conf}")
     for row in next(iter(report.values())):
         print(f"\n  {row}")
         print("    " + f"{'model':<40}" + "".join(f"{m:>13}" for m in metrics))
@@ -254,8 +285,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 f"{int(r[row][m]):>13}" if m == "n_gt" else f"{r[row][m]:>13.3f}" for m in metrics
             )
             print("    " + f"{spec[-40:]:<40}" + cells)
-    out = args.out or (args.lars / "evaluation_lars.json")
-    out.write_text(json.dumps(report, indent=1))
+    suffix = "" if tuple(args.splits) == SPLITS else "_" + "_".join(args.splits)
+    out = args.out or (args.lars / f"evaluation_lars{suffix}.json")
+    out.write_text(json.dumps(ad.json_safe(report), indent=1, allow_nan=False))
     print(f"\nwrote {out}")
 
 

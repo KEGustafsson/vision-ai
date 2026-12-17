@@ -4,8 +4,13 @@ The training itself needs a GPU and the real datasets; every decision about what
 the model is taught is made here, in plain functions, and pinned by these tests.
 """
 
+import argparse
 import json
+import math
+import os
 import sys
+import types
+import zipfile
 from pathlib import Path
 
 import numpy as np
@@ -788,6 +793,7 @@ def test_all_trains_the_teacher_with_defaults_and_the_model_gently(tmp_path, mon
         monkeypatch.setattr(ta, f"cmd_{step}", lambda args: None)
     monkeypatch.setattr(ta, "cmd_teacher", lambda a: seen.update(teacher=ta._train_kwargs(a, "t")))
     monkeypatch.setattr(ta, "cmd_train", lambda a: seen.update(model=ta._train_kwargs(a, "m")))
+    monkeypatch.setattr(ta, "_ultralytics_cfg_keys", lambda: {"epochs", "distill_model"})
     gentle = ["--optimizer", "SGD", "--lr0", "0.002", "--freeze", "5", "--distill", "s.pt"]
     ta.main(["all", "--work", str(tmp_path), "--abo", str(tmp_path / "abo.zip"), *gentle])
     names = {"optimizer", "lr0", "freeze", "distill_model"}
@@ -834,5 +840,386 @@ def test_seadronessee_frames_become_full_resolution_crops(tmp_path):
     assert [(b.x1, b.x2) for b in first.ignore] == [(1260, 1280)]
     assert cv2.imread(str(first.path)).shape == (1080, 1280, 3)
     mtime = first.path.stat().st_mtime_ns
-    ta._read_sds(args)  # a re-run reuses the crops
+    again = ta._read_sds(args)  # a re-run reuses the crops
+    assert [c.path for c in again] == [c.path for c in crops]
     assert first.path.stat().st_mtime_ns == mtime
+    # Another file at the same place (here: a new mtime) is cropped afresh, not
+    # served the old crop: the cache is keyed by the source, not by its name.
+    (frame,) = (tmp_path / "sds").rglob("1.jpg")
+    st = frame.stat()
+    os.utime(frame, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+    fresh = ta._read_sds(args)
+    assert [c.key for c in fresh] == [c.key for c in crops]
+    assert not {c.path for c in fresh} & {c.path for c in crops}
+    assert all(c.path.is_file() for c in fresh)
+
+
+# ── review fixes: the training CLI's safety rails ─────────────────────────────
+def test_distill_is_checked_before_any_step_runs(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    ran = []
+    for step in ("fetch_coco", "prepare", "teacher", "harmonize", "export", "evaluate"):
+        monkeypatch.setattr(ta, f"cmd_{step}", lambda a, s=step: ran.append(s))
+    monkeypatch.setattr(ta, "_ultralytics_cfg_keys", lambda: {"epochs", "lr0"})
+    abo = ["--abo", str(tmp_path / "abo.zip")]
+    with pytest.raises(SystemExit, match="distill_model"):
+        ta.main(["all", "--work", str(tmp_path), *abo, "--distill", "s.pt"])
+    assert ran == []
+    with pytest.raises(SystemExit, match="distill_model"):  # before the dataset is touched
+        ta.main(["train", "--work", str(tmp_path), "--distill", "s.pt"])
+    # Without --distill nothing is asked of Ultralytics.
+    monkeypatch.setattr(ta, "_ultralytics_cfg_keys", lambda: pytest.fail("not needed"))
+    monkeypatch.setattr(ta, "cmd_train", lambda a: ran.append("train"))
+    ta.main(["all", "--work", str(tmp_path), *abo])
+    assert ran[0] == "fetch_coco"
+
+
+def _harmonize_setup(tmp_path, monkeypatch):
+    import cv2
+    import train_archipelago as ta
+
+    src = tmp_path / "src" / "a.png"
+    src.parent.mkdir()
+    img = np.zeros((48, 64, 3), np.uint8)
+    img[10:30, 40:50] = 255
+    cv2.imwrite(str(src), img)
+    data = tmp_path / "ds"
+    ad.write_dataset([ad.ImageRecord("abo_a", "abo", src, 64, 48, [], split="train")], data)
+    dets = [_d(ad.PERSON, 5, 5, 15, 25, 0.9), _d(ad.PERSON, 40, 10, 50, 30, 0.4)]
+    monkeypatch.setattr(ta, "_yolo", lambda w: types.SimpleNamespace(names={0: "person"}))
+    monkeypatch.setattr(ta, "_predict", lambda m, paths, cmap, a: {p: dets for p in paths})
+    args = argparse.Namespace(data=data, coco_teacher="c.pt", abo_teacher=None, hi=0.6, lo=0.25)
+    return ta, args, data, src
+
+
+def test_harmonize_swaps_the_painted_image_in_and_clears_its_marker(tmp_path, monkeypatch):
+    import cv2
+
+    ta, args, data, src = _harmonize_setup(tmp_path, monkeypatch)
+    ta.cmd_harmonize(args)
+    img = data / "images/train/abo_a.png"
+    assert not img.is_symlink() and cv2.imread(str(img))[20, 45].max() < 255
+    assert ad.label_classes(data / "labels/train/abo_a.txt") == [ad.PERSON]
+    assert not (data / ad.HARMONIZE_MARKER).exists()
+    assert (data / "harmonize_report.json").is_file()
+    assert sorted(p.name for p in (data / "images/train").iterdir()) == ["abo_a.png"]
+
+
+def test_a_failed_painted_write_keeps_the_original_and_train_refuses(tmp_path, monkeypatch):
+    import cv2
+
+    ta, args, data, src = _harmonize_setup(tmp_path, monkeypatch)
+    monkeypatch.setattr(cv2, "imwrite", lambda *a, **k: False)
+    with pytest.raises(SystemExit, match="cannot write"):
+        ta.cmd_harmonize(args)
+    img = data / "images/train/abo_a.png"
+    assert img.is_symlink() and img.read_bytes() == src.read_bytes()
+    assert (data / "labels/train/abo_a.txt").read_text() == ""  # no new label on an old image
+    assert sorted(p.name for p in (data / "images/train").iterdir()) == ["abo_a.png"]
+    assert (data / ad.HARMONIZE_MARKER).exists()
+    with pytest.raises(SystemExit, match="harmonize"):
+        ta.cmd_train(argparse.Namespace(data=data))
+
+
+def test_prepare_clears_a_stale_marker_and_tests_on_the_fixed_coco_split(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    def coco_records(coco, keep=None, must_exist=True):
+        val = [
+            ad.ImageRecord(f"coco_{i:012d}", "coco", tmp_path / f"{i}.jpg", 10, 10, [])
+            for i in range(60)
+        ]
+        return {"train2017": [], "val2017": val}
+
+    monkeypatch.setattr(ta, "_read_abo", lambda a: [])
+    monkeypatch.setattr(ta, "_coco_records", coco_records)
+    monkeypatch.setattr(ad, "fix_image_sizes", lambda recs: 0)
+    data = tmp_path / "ds"
+    data.mkdir()
+    (data / "manifest.json").write_text("{}")
+    (data / ad.HARMONIZE_MARKER).write_text("")
+    args = argparse.Namespace(
+        abo=tmp_path / "abo", coco=tmp_path / "coco", data=data, limit=0, seed=7, copy=False
+    )
+    ta.cmd_prepare(args)
+    assert not (data / ad.HARMONIZE_MARKER).exists()
+    got = {e["key"]: e["split"] for e in ad.load_manifest(data)["images"]}
+
+    def split(seed):
+        recs = coco_records(None)["val2017"]
+        for r in recs:
+            r.split = "val"
+        ad.split_coco_val(recs, seed=seed)
+        return {r.key: r.split for r in recs}
+
+    # --seed 7 picks the training images, but the test images are the default
+    # run's (seed 0), so every committed score stays comparable.
+    assert ta.EVAL_SPLIT_SEED == 0 and got == split(0) and got != split(7)
+    defaults = {}
+    monkeypatch.setattr(ta, "cmd_prepare", lambda a: defaults.update(seed=a.seed))
+    ta.main(["prepare", "--abo", str(tmp_path / "abo.zip")])
+    assert defaults["seed"] == ta.EVAL_SPLIT_SEED
+
+
+def _export_setup(tmp_path, monkeypatch, nc=5, valid=True):
+    import train_archipelago as ta
+
+    stock = tmp_path / "best.onnx"
+    stock.write_text("stock")
+    weights = tmp_path / "best.pt"
+    weights.write_text("NEWPT")
+    model = types.SimpleNamespace(
+        names=dict(enumerate(ad.CLASS_NAMES)), export=lambda **kw: str(stock)
+    )
+    monkeypatch.setattr(ta, "_yolo", lambda w: model)
+
+    def convert(src, out, force, imgsz):
+        Path(out).write_text("NEW")
+        return 100, nc
+
+    def validate(src, out, imgsz):
+        if not valid:
+            raise SystemExit("VALIDATION FAILED: 3 label mismatches")
+
+    conv = types.ModuleType("convert_to_deepstream")
+    conv.convert, conv.validate = convert, validate
+    monkeypatch.setitem(sys.modules, "convert_to_deepstream", conv)
+    deploy = tmp_path / "deploy"
+    deploy.mkdir()
+    (deploy / "archipelago.onnx").write_text("OLD")
+    (deploy / "archipelago.pt").write_text("OLDPT")
+    args = argparse.Namespace(
+        weights=weights,
+        work=tmp_path,
+        name="archipelago",
+        imgsz=768,
+        out=deploy / "archipelago.onnx",
+        pt_out=deploy / "archipelago.pt",
+    )
+    return ta, args, deploy
+
+
+@pytest.mark.parametrize("nc, valid", [(5, False), (80, True)])
+def test_a_failed_export_keeps_the_old_model(tmp_path, monkeypatch, nc, valid):
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch, nc=nc, valid=valid)
+    with pytest.raises(SystemExit):
+        ta.cmd_export(args)
+    assert (deploy / "archipelago.onnx").read_text() == "OLD"
+    assert (deploy / "archipelago.pt").read_text() == "OLDPT"
+    assert sorted(p.name for p in deploy.iterdir()) == ["archipelago.onnx", "archipelago.pt"]
+
+
+def test_a_checked_export_replaces_the_model(tmp_path, monkeypatch):
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch)
+    ta.cmd_export(args)
+    assert (deploy / "archipelago.onnx").read_text() == "NEW"
+    assert (deploy / "archipelago.pt").read_text() == "NEWPT"
+    assert (deploy / "labels_archipelago.txt").read_text().split() == ad.CLASS_NAMES
+    assert sorted(p.name for p in deploy.iterdir()) == [
+        "archipelago.onnx",
+        "archipelago.pt",
+        "labels_archipelago.txt",
+    ]
+
+
+def test_export_writes_under_the_work_dir_unless_told_where(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    seen = []
+    monkeypatch.setattr(ta, "cmd_export", lambda a: seen.append((a.out, a.pt_out)))
+    monkeypatch.setattr(ta, "cmd_all", lambda a: seen.append((a.out, a.pt_out)))
+    work = tmp_path.resolve()
+    ta.main(["export", "--work", str(work)])
+    ta.main(["all", "--work", str(work), "--abo", str(work / "abo.zip")])
+    default = (work / "export" / "archipelago.onnx", work / "export" / "archipelago.pt")
+    assert seen == [default, default]
+    ta.main(["export", "--work", str(work), "--out", str(work / "x.onnx")])
+    assert seen[-1] == (work / "x.onnx", default[1])
+
+
+def test_evaluate_writes_strict_json(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"x")
+    rec = ad.ImageRecord("abo_a", "abo", src, 200, 100, [B(ad.SHIP, 0, 0, 100, 100)], split="test")
+    data = tmp_path / "ds"
+    ad.write_dataset([rec], data)
+
+    class _L(list):
+        def tolist(self):
+            return list(self)
+
+    boxes = types.SimpleNamespace(xyxy=_L([[0, 0, 100, 100]]), conf=_L([0.9]), cls=_L([3]))
+    model = types.SimpleNamespace(
+        predict=lambda source, **kw: [types.SimpleNamespace(boxes=boxes) for _ in source]
+    )
+    monkeypatch.setattr(ta, "_yolo", lambda w: model)
+    args = argparse.Namespace(
+        data=data,
+        split="test",
+        model=["archipelago=w.pt"],
+        imgsz=768,
+        device="cpu",
+        conf=0.35,
+        out=None,
+    )
+    ta.cmd_evaluate(args)
+    text = (data / "evaluation_test.json").read_text()
+
+    def strict(c):
+        raise ValueError(f"not JSON: {c}")
+
+    report = json.loads(text, parse_constant=strict)["archipelago=w.pt"]
+    assert report["abo/vessel"]["recall"] == 1.0
+    assert report["abo/buoy"]["ap50"] is None and report["abo/buoy"]["n_gt"] == 0
+
+
+def test_json_safe_turns_undefined_metrics_into_null():
+    nan, inf = float("nan"), float("inf")
+    value = {"a": nan, "b": [inf, 1.5, (-inf, 2)], "c": {"d": 0.25, "e": 3, "f": "x"}}
+    assert ad.json_safe(value) == {"a": None, "b": [None, 1.5, [None, 2]], "c": value["c"]}
+    assert ad.json_safe(np.float64("nan")) is None and ad.json_safe(np.float64(0.5)) == 0.5
+    json.dumps(ad.json_safe(value), allow_nan=False)
+    assert math.isnan(value["a"])  # the input is not changed
+
+
+def test_image_resolver_matches_whole_folder_names_and_refuses_to_guess(tmp_path):
+    for rel in ("a/b/img/f.jpg", "xb/img/f.jpg", "xb/img/g.jpg", "c/g.jpg"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"x")
+    for rel in ("p/b/img/h.jpg", "q/b/img/h.jpg"):
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(b"x")
+    resolve = ad.image_resolver([tmp_path])
+    ann = tmp_path / "ann"
+    # "xb/img" ends with the string "b/img" but is not the folder b/img.
+    assert resolve("b/img/f.jpg", ann) == tmp_path / "a/b/img/f.jpg"
+    assert resolve("b/img/g.jpg", ann) is None  # only xb/img/g.jpg and c/g.jpg
+    assert resolve("b/img/h.jpg", ann) is None  # two equal matches: no guess
+    assert resolve("p/b/img/h.jpg", ann) == tmp_path / "p/b/img/h.jpg"  # direct lookup
+
+
+def test_dataset_keys_never_collide_with_suffixed_ones(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    names = ["cam/a.png", "cam/a_1.png", "cam_a.png"]
+    for i, n in enumerate(names):
+        (src / f"{i}.png").write_bytes(n.encode())
+
+    def recs(order):
+        return [
+            ad.ImageRecord(
+                ad.coco_key("src", names[i]), "abo", src / f"{i}.png", 10, 10, [], "train"
+            )
+            for i in order
+        ]
+
+    for order, want in (
+        ((0, 1, 2), ["src_cam_a", "src_cam_a_1", "src_cam_a_2"]),
+        ((0, 2, 1), ["src_cam_a", "src_cam_a_1", "src_cam_a_1_1"]),
+    ):
+        out = tmp_path / f"ds{order}"
+        manifest = ad.write_dataset(recs(order), out)
+        assert [e["key"] for e in manifest["images"]] == want
+        files = sorted((out / "images/train").iterdir())
+        assert len(files) == 3 and len({f.read_bytes() for f in files}) == 3
+
+
+def test_restore_puts_back_a_painted_copy_whatever_its_timestamp(tmp_path):
+    src = tmp_path / "a.jpg"
+    src.write_bytes(b"original")
+    out = tmp_path / "ds"
+    manifest = ad.write_dataset(
+        [ad.ImageRecord("abo_a", "abo", src, 10, 10, [], split="train")], out, copy=True
+    )
+    img = out / "images/train/abo_a.jpg"
+    img.write_bytes(b"painted")
+    os.utime(img, (0, 0))  # older than the original: mtime says "unchanged"
+    ad.restore(out, manifest)
+    assert not img.is_symlink() and img.read_bytes() == b"original"
+
+
+def test_paint_out_protects_a_label_from_all_regions_together_as_painted():
+    assert ad._union_area([(0, 0, 10, 10), (5, 5, 15, 15)]) == 175
+    boat = [B(ad.BOAT, 0, 0, 100, 100)]  # protect 0.1: at most 1000 px of it
+    # Each hides ~6% (padded: 805 and 910 px), but together 1715 px: only one is painted.
+    a, b = B(-1, 0, 0, 20, 30), B(-1, 60, 0, 80, 30)
+    h = ad.harmonize(boat, "lars", fixed_ignore=[a, b])
+    assert [r.xyxy() for r in h.ignore] == [a.xyxy()]
+    assert h.changes["ignore skipped (covers a label)"] == 1
+    # 990 px as given, but paint_out grows it to 35 x 38 = 1330 px: not painted.
+    h = ad.harmonize(boat, "lars", fixed_ignore=[B(-1, 0, 0, 30, 33)])
+    assert h.ignore == []
+    assert ad.paint_rect(B(-1, 0, 0, 30, 33)) == (0, 0, 35, 38)
+
+
+def test_type_accuracy_is_scored_only_where_the_label_has_a_type():
+    gt = {
+        "c": ("coco", [B(ad.BOAT, 0, 0, 100, 100)]),  # COCO "boat": no type
+        "a": ("abo", [B(ad.SHIP, 0, 0, 100, 100)]),
+    }
+    preds = {"c": [P("sailboat", 0.9, 0, 0, 100, 100)], "a": [P("boat", 0.9, 0, 0, 100, 100)]}
+    r = ad.evaluate(gt, preds)
+    assert r["coco/vessel"]["recall"] == 1.0 and math.isnan(r["coco/vessel"]["type_acc"])
+    assert r["abo/vessel"]["type_acc"] == 0.0
+
+
+def test_water_scenes_fetch_the_annotations_zip_when_captions_are_missing(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    caps = {
+        "images": [{"id": 1, "file_name": "000000000001.jpg"}],
+        "annotations": [{"image_id": 1, "caption": "a man swimming in the sea"}] * 2,
+    }
+    fetched = []
+
+    def download(url, dest):
+        fetched.append(url)
+        with zipfile.ZipFile(dest, "w") as z:
+            z.writestr("annotations/captions_train2017.json", json.dumps(caps))
+
+    monkeypatch.setattr(ta, "_download", download)
+    coco = tmp_path / "coco"
+    (coco / "annotations").mkdir(parents=True)  # instances there, captions not
+    zpath = coco / "annotations_trainval2017.zip"
+    assert ta._water_scenes(coco, zpath) == {"coco_000000000001"}
+    assert fetched == [ta.COCO_ANN_URL]
+    zpath.unlink()  # captions now extracted: no download needed
+    assert ta._water_scenes(coco, zpath) == {"coco_000000000001"} and len(fetched) == 1
+
+
+def test_reselect_writes_a_selection_in_the_recipes_shape(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    coco = tmp_path / "coco"
+    for f, _ in ta.COCO_SETS:
+        (coco / "annotations").mkdir(parents=True, exist_ok=True)
+        (coco / "annotations" / f"instances_{f}.json").write_text("{}")
+
+    def records(coco_dir, keep=None, must_exist=True):
+        def rec(folder, i, cls):
+            key = f"coco_{folder}_{i}"
+            return ad.ImageRecord(
+                key, "coco", coco / folder / f"{i}.jpg", 10, 10, [B(cls, 0, 0, 5, 5)]
+            )
+
+        return {
+            f: [rec(f, i, ad.BOAT if i < 2 else ad.PERSON) for i in range(8)]
+            for f, _ in ta.COCO_SETS
+        }
+
+    monkeypatch.setattr(ta, "_coco_records", records)
+    monkeypatch.setattr(ta, "_download", lambda url, dest: None)
+    args = argparse.Namespace(
+        coco=coco, reselect=True, person_images=3, val_person_images=1, seed=0, limit=2
+    )
+    ta.cmd_fetch_coco(args)
+    committed = json.loads(ta.COCO_RECIPE.read_text())
+    new = json.loads((coco / ta.COCO_RECIPE.name).read_text())
+    assert set(new) == set(committed) and set(new["params"]) >= set(committed["params"])
+    assert new["about"] == committed["about"] and new["annotations"]["url"] == ta.COCO_ANN_URL
+    assert len(new["images"]["train2017"]) == 5 and len(new["images"]["val2017"]) == 3
+    selection = json.loads((coco / "selection.json").read_text())  # prepare's, cut by --limit
+    assert len(selection["train2017"]) == 2

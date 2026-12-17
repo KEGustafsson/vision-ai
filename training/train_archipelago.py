@@ -9,15 +9,17 @@ STEPS (each a subcommand; `all` runs them in order)
 =====
   fetch-coco  COCO 2017 annotations, then only the images we use (~1 GB, not 19);
               --water-scenes draws the people images from pictures at the water
-  prepare     merge ABOships-PLUS and COCO into one YOLO dataset with video-safe
-              splits (reads the ABOships-PLUS zip directly, extracting only the
+  prepare     merge ABOships-PLUS and COCO into one YOLO dataset; ABOships-PLUS
+              keeps its published per-image split, which is not video-disjoint
+              (reads the ABOships-PLUS zip directly, extracting only the
               images it needs); --seadronessee adds swimmers from SeaDronesSee
               (CC0) as full-resolution crops, --lars adds LaRS (private only)
   teacher     train an ABOships-only model, used to give COCO boats a type
   harmonize   label/paint out what each source leaves unlabelled, with teachers
   train       repeat-factor sampling, then fine-tune YOLO11n from COCO weights
               (--optimizer/--lr0/--freeze/--distill fine-tune more gently)
-  export      DeepStream ONNX + labels, and a .pt for the torch/TensorRT backends
+  export      DeepStream ONNX + labels, and a .pt for the torch/TensorRT backends,
+              into WORK/export/ unless --out/--pt-out name the destination
   evaluate    compare models on the test split, per source and target group
 
 NEEDS a GPU for teacher/harmonize/train (a desktop RTX card: a few hours), plus
@@ -30,8 +32,10 @@ training/_archipelago/ (git-ignored) unless --work says otherwise.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import sys
 import time
@@ -64,6 +68,10 @@ COCO_SETS = (("train2017", "train"), ("val2017", "val"))
 # batch (it ignores batch=), so this is the GPU batch: 8 YOLO11x images at 1280
 # take ~3 GB. Older releases ran a list one image at a time; 8 is fine there too.
 PREDICT_BATCH = 8
+# Seed of the COCO val2017 halving into val and test. Fixed, not --seed, so a
+# run with another seed is still tested on the recipe's images; 0 is the
+# default --seed every committed score was made with, so the split is unchanged.
+EVAL_SPLIT_SEED = 0
 
 
 def _classmap():
@@ -149,20 +157,31 @@ def _select(
     }
 
 
+def _ensure_annotations(coco: Path, zpath: Path, members: Sequence[str]) -> None:
+    """Extract ``members`` (e.g. annotations/captions_train2017.json) from the
+    COCO annotations zip unless already there; the zip is downloaded only if one
+    is missing and the zip is not there either."""
+    todo = [m for m in members if not (coco / m).is_file()]
+    if not todo:
+        return
+    if not zpath.is_file():
+        print(f"downloading COCO annotations (253 MB) → {zpath}")
+        _download(COCO_ANN_URL, zpath)
+    with zipfile.ZipFile(zpath) as z:
+        for m in todo:
+            z.extract(m, coco)
+
+
 def _water_scenes(coco: Path, zpath: Path) -> set:
     """Keys of COCO train images whose captions put them at the water."""
     ann = coco / "annotations" / "captions_train2017.json"
-    if not ann.is_file():
-        with zipfile.ZipFile(zpath) as z:
-            z.extract("annotations/captions_train2017.json", coco)
+    _ensure_annotations(coco, zpath, ["annotations/captions_train2017.json"])
     keys = ad.water_scene_keys(json.loads(ann.read_text()))
     print(f"  {len(keys)} COCO train images at the water, by their captions")
     return keys
 
 
 def _sha256(path: Path) -> str:
-    import hashlib
-
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for block in iter(lambda: f.read(1 << 20), b""):
@@ -170,17 +189,40 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _write_recipe(path: Path, chosen: Dict[str, List[ad.ImageRecord]], args, zpath: Path) -> None:
+    """A new COCO selection in the recipe's shape (about, params, annotations,
+    images), whole (before --limit), to copy over archipelago_recipe/ to adopt it."""
+    old = json.loads(COCO_RECIPE.read_text()) if COCO_RECIPE.is_file() else {}
+    annotations = {"url": COCO_ANN_URL, "sha256": None}
+    if zpath.is_file():
+        annotations["sha256"] = _sha256(zpath)
+    elif old.get("annotations", {}).get("url") == COCO_ANN_URL:
+        annotations = dict(old["annotations"])  # the zip is gone; same source
+    params = {
+        "person_images": args.person_images,
+        "val_person_images": args.val_person_images,
+        "seed": args.seed,
+        "small_person_share": 0.5,  # select_coco's default, which _select uses
+    }
+    if getattr(args, "water_scenes", False):
+        params["water_scenes"] = True  # val2017 kept from the recipe
+    recipe = {
+        "about": old.get("about", "COCO 2017 images used for the archipelago model."),
+        "params": params,
+        "annotations": annotations,
+        "images": {f: sorted(r.key for r in rs) for f, rs in chosen.items()},
+    }
+    path.write_text(json.dumps(recipe, indent=1) + "\n")
+    print(
+        f"wrote {path} (the whole selection in the recipe's shape: copy it over "
+        f"{COCO_RECIPE.relative_to(REPO_DIR)} to make it the recipe)"
+    )
+
+
 def cmd_fetch_coco(args) -> None:
     coco = args.coco
-    ann_dir = coco / "annotations"
     zpath = coco / "annotations_trainval2017.zip"
-    if not all((ann_dir / f"instances_{f}.json").is_file() for f, _ in COCO_SETS):
-        if not zpath.is_file():
-            print(f"downloading COCO annotations (253 MB) → {zpath}")
-            _download(COCO_ANN_URL, zpath)
-        with zipfile.ZipFile(zpath) as z:
-            for f, _ in COCO_SETS:
-                z.extract(f"annotations/instances_{f}.json", coco)
+    _ensure_annotations(coco, zpath, [f"annotations/instances_{f}.json" for f, _ in COCO_SETS])
     water = getattr(args, "water_scenes", False)
     if args.reselect or water or not COCO_RECIPE.is_file():
         print(
@@ -194,10 +236,11 @@ def cmd_fetch_coco(args) -> None:
             # split, which stays the recipe's so models compare on the same images.
             keep = set(json.loads(COCO_RECIPE.read_text())["images"]["val2017"])
             chosen["val2017"] = [r for r in recs["val2017"] if r.key in keep]
+        _write_recipe(coco / COCO_RECIPE.name, chosen, args, zpath)
     else:
         recipe = json.loads(COCO_RECIPE.read_text())
-        want = recipe["annotations"]["sha256"]
-        if zpath.is_file() and _sha256(zpath) != want:
+        want = recipe.get("annotations", {}).get("sha256")
+        if want and zpath.is_file() and _sha256(zpath) != want:
             print(
                 f"WARNING: {zpath} differs from the recipe's (sha256 {want[:12]}…); the "
                 "selection may not match these annotations"
@@ -363,11 +406,19 @@ def _read_lars(root: Path, seed: int = 0) -> List[ad.ImageRecord]:
     return records
 
 
+def _file_tag(path: Path) -> str:
+    """A short tag for a file's identity: its resolved path, size and mtime."""
+    st = path.stat()
+    ident = f"{path.resolve()}|{st.st_size}|{st.st_mtime_ns}"
+    return hashlib.sha1(ident.encode()).hexdigest()[:12]
+
+
 def _read_sds(args) -> List[ad.ImageRecord]:
     """SeaDronesSee: low, slanted frames, split by video, cut into full-size crops.
 
-    The crops are written once to WORK/seadronessee_crops (re-runs reuse them)
-    and become the records; each keeps its frame's video as its group.
+    The crops are written once to WORK/seadronessee_crops (re-runs reuse them,
+    keyed by the source file and window) and become the records; each keeps its
+    frame's video as its group.
     """
     import cv2
 
@@ -395,9 +446,13 @@ def _read_sds(args) -> List[ad.ImageRecord]:
     for r in frames:
         windows = ad.crop_windows(r.width, r.height, r.boxes, args.sds_crop, args.sds_max_crops)
         image = None
+        source = _file_tag(r.path)
         for i, win in enumerate(windows):
             boxes, ignore = ad.crop_boxes(r.boxes, r.ignore, win)
-            dest = crop_dir / f"{r.key}_c{i}_{win[0]}_{win[1]}_{args.sds_crop}.jpg"
+            # Named by the source file's identity and the whole window, so a
+            # crop is reused only for the same frame file and the same pixels.
+            bounds = "_".join(str(v) for v in win)
+            dest = crop_dir / f"{r.key}_c{i}_{bounds}_{source}.jpg"
             if not dest.is_file():
                 if image is None:
                     flags = cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION
@@ -446,7 +501,7 @@ def cmd_prepare(args) -> None:
         for r in coco_sets[folder]:
             r.split, r.group = split, r.key
             coco.append(r)
-    ad.split_coco_val(coco, seed=args.seed)
+    ad.split_coco_val(coco, seed=EVAL_SPLIT_SEED)  # the test images never follow --seed
     coco = _limit(coco, args.limit)
     lars: List[ad.ImageRecord] = []
     if getattr(args, "lars", None):
@@ -488,6 +543,25 @@ def _yolo(weights: str):
     except ImportError:
         raise SystemExit("needs ultralytics: pip install ultralytics onnx onnxruntime onnxslim")
     return YOLO(weights)
+
+
+def _ultralytics_cfg_keys() -> set:
+    """The training settings the installed Ultralytics accepts."""
+    try:
+        from ultralytics.cfg import DEFAULT_CFG_DICT
+    except ImportError:
+        raise SystemExit("needs ultralytics: pip install ultralytics onnx onnxruntime onnxslim")
+    return set(DEFAULT_CFG_DICT)
+
+
+def _check_distill(args) -> None:
+    """--distill passes distill_model to the trainer, which not every Ultralytics
+    release has: stop before any step runs rather than after hours of them."""
+    if getattr(args, "distill", None) and "distill_model" not in _ultralytics_cfg_keys():
+        raise SystemExit(
+            "--distill: the installed Ultralytics has no distill_model training setting; "
+            "install a release that has one, or train without --distill"
+        )
 
 
 def _clear_caches(data: Path) -> None:
@@ -590,6 +664,10 @@ def cmd_harmonize(args) -> None:
     import cv2
 
     manifest = ad.load_manifest(args.data)
+    # Labels and images are rewritten in place from here on: until the report
+    # is written, the dataset is neither prepare's nor a finished harmonize's.
+    marker = args.data / ad.HARMONIZE_MARKER
+    marker.write_text("harmonize started; rerun it before train\n")
     ad.restore(args.data, manifest)
     entries = [e for e in manifest["images"] if e["split"] in ("train", "val")]
     paths = [str(ad.image_file(args.data, e)) for e in entries]
@@ -620,17 +698,23 @@ def cmd_harmonize(args) -> None:
         )
         for k, v in h.changes.items():
             totals[k] = totals.get(k, 0) + v
-        lines = ad.yolo_lines(h.boxes, e["width"], e["height"])
-        ad.label_file(args.data, e).write_text("\n".join(lines) + ("\n" if lines else ""))
         if h.ignore:
             img = cv2.imread(e["original"])
             if img is None:
                 raise SystemExit(f"cannot read {e['original']}")
+            # Written beside the target (same extension: same format), then
+            # swapped in, so a failed write leaves the original image in place.
             target = ad.image_file(args.data, e)
-            if target.is_symlink() or target.exists():
-                target.unlink()
-            cv2.imwrite(str(target), ad.paint_out(img, h.ignore))
+            tmp = target.with_name(f".{target.stem}.painting{target.suffix}")
+            if not cv2.imwrite(str(tmp), ad.paint_out(img, h.ignore)):
+                if tmp.is_file():
+                    tmp.unlink()
+                raise SystemExit(f"cannot write the painted image {tmp}; harmonize stopped")
+            os.replace(tmp, target)
             painted += 1
+        # The label only once its image is in place: never a new label on an old image.
+        lines = ad.yolo_lines(h.boxes, e["width"], e["height"])
+        ad.label_file(args.data, e).write_text("\n".join(lines) + ("\n" if lines else ""))
     report = {
         "bands": vars(bands),
         "coco_teacher": args.coco_teacher,
@@ -640,10 +724,17 @@ def cmd_harmonize(args) -> None:
         "changes": totals,
     }
     (args.data / "harmonize_report.json").write_text(json.dumps(report, indent=1))
+    marker.unlink()
     print(json.dumps(report, indent=1))
 
 
 def cmd_train(args) -> None:
+    _check_distill(args)
+    if (args.data / ad.HARMONIZE_MARKER).exists():
+        raise SystemExit(
+            f"{args.data}: harmonize did not finish (it left {ad.HARMONIZE_MARKER}), so "
+            "labels and images are part harmonised; run harmonize again before train"
+        )
     manifest = ad.load_manifest(args.data)
     ad.clear_repeats(args.data)
     train = [e for e in manifest["images"] if e["split"] == "train"]
@@ -676,27 +767,41 @@ def cmd_export(args) -> None:
     import convert_to_deepstream as conv
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
-    n, nc = conv.convert(stock, args.out, force=False, imgsz=args.imgsz)
-    if nc != len(ad.CLASS_NAMES):
-        raise SystemExit(f"exported model has {nc} classes, expected {len(ad.CLASS_NAMES)}")
+    # Converted and checked beside --out, then swapped in: a failed export
+    # leaves whatever model was there before untouched.
+    tmp = args.out.with_name(f".{args.out.stem}.exporting{args.out.suffix}")
     try:
-        conv.validate(stock, args.out, imgsz=args.imgsz)
-    except ImportError:
-        print("  (onnxruntime missing: skipped the numeric cross-check)")
-    (args.out.parent / "labels_archipelago.txt").write_text("\n".join(ad.CLASS_NAMES) + "\n")
+        n, nc = conv.convert(stock, tmp, force=False, imgsz=args.imgsz)
+        if nc != len(ad.CLASS_NAMES):
+            raise SystemExit(f"exported model has {nc} classes, expected {len(ad.CLASS_NAMES)}")
+        try:
+            conv.validate(stock, tmp, imgsz=args.imgsz)
+        except ImportError:
+            print("  (onnxruntime missing: skipped the numeric cross-check)")
+    except BaseException:
+        if tmp.is_file():
+            tmp.unlink()
+        raise
+    os.replace(tmp, args.out)
+    labels = args.out.parent / "labels_archipelago.txt"
+    labels.write_text("\n".join(ad.CLASS_NAMES) + "\n")
     args.pt_out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(weights, args.pt_out)
     print(f"""
 DeepStream ONNX : {args.out}  ({n} anchors x 6, input {args.imgsz})
+labels          : {labels}
 torch weights   : {args.pt_out}
 
-Use it (see docs/training-archipelago.md):
-  DeepStream    copy archipelago.onnx into the container's deepstream/ folder, set
+Nothing is deployed by export; to use it (see docs/training-archipelago.md):
+  DeepStream    copy {args.out.name} to {DEEPSTREAM_DIR.relative_to(REPO_DIR)}/archipelago.onnx
+                (or the container's deepstream/ folder), set
                 VISION_DETECTOR_MODEL=archipelago, remove any old
                 archipelago.onnx_b*_gpu0_fp16.engine, restart. detector.imgsz must
                 be {args.imgsz}.
-  torch/TensorRT  VISION_DETECTOR_MODEL=archipelago VISION_MODEL_PT=archipelago.pt
+  torch/TensorRT  copy {args.pt_out.name} to {MODELS_DIR.relative_to(REPO_DIR)}/archipelago.pt,
+                set VISION_DETECTOR_MODEL=archipelago VISION_MODEL_PT=archipelago.pt
                 (TensorRT: build the engine from it with scripts/export_engine.py).
+Or export straight there with --out and --pt-out.
 """)
 
 
@@ -754,11 +859,12 @@ def cmd_evaluate(args) -> None:
             )
             print("    " + f"{spec[:40]:<40}" + cells)
     out = args.out or (args.data / f"evaluation_{args.split}.json")
-    out.write_text(json.dumps(report, indent=1))
+    out.write_text(json.dumps(ad.json_safe(report), indent=1, allow_nan=False))
     print(f"\nwrote {out}")
 
 
 def cmd_all(args) -> None:
+    _check_distill(args)
     cmd_fetch_coco(args)
     cmd_prepare(args)
     # --optimizer/--lr0/--freeze/--distill are for the model; the teacher keeps
@@ -876,6 +982,21 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         p.add_argument("--sds-crop", type=int, default=1280, help="crop size, pixels")
         p.add_argument("--sds-max-crops", type=int, default=3, help="crops per frame")
 
+    def export_out(p) -> None:
+        p.add_argument(
+            "--out",
+            type=Path,
+            help="DeepStream ONNX, labels_archipelago.txt beside it (default "
+            "WORK/export/archipelago.onnx; name vision-service/deepstream/archipelago.onnx "
+            "to deploy it)",
+        )
+        p.add_argument(
+            "--pt-out",
+            type=Path,
+            help="torch weights (default WORK/export/archipelago.pt; name "
+            "vision-service/models/archipelago.pt to deploy it)",
+        )
+
     p = sub.add_parser("fetch-coco", help="download COCO annotations and the chosen images")
     common(p, "coco", "limit")
     p.add_argument(
@@ -939,8 +1060,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     p.add_argument("--weights", type=Path, help="default WORK/runs/NAME/weights/best.pt")
     p.add_argument("--name", default="archipelago")
     p.add_argument("--imgsz", type=int, default=768)
-    p.add_argument("--out", type=Path, default=DEEPSTREAM_DIR / "archipelago.onnx")
-    p.add_argument("--pt-out", type=Path, default=MODELS_DIR / "archipelago.pt")
+    export_out(p)
     p.set_defaults(func=cmd_export)
 
     p = sub.add_parser("evaluate", help="compare models on the test split")
@@ -979,8 +1099,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         default="yolo11n.pt",
         help="the current coco model, for the final comparison",
     )
-    p.add_argument("--out", type=Path, default=DEEPSTREAM_DIR / "archipelago.onnx")
-    p.add_argument("--pt-out", type=Path, default=MODELS_DIR / "archipelago.pt")
+    export_out(p)
     p.set_defaults(func=cmd_all)
 
     args = ap.parse_args(argv)
@@ -990,6 +1109,10 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     for attr, default in (("data", "dataset"), ("coco", "coco"), ("abo_extract", "aboships-plus")):
         if hasattr(args, attr) and getattr(args, attr) is None:
             setattr(args, attr, args.work / default)
+    if args.cmd in ("export", "all"):  # never into the deployed model folders by default
+        for attr, default in (("out", "archipelago.onnx"), ("pt_out", "archipelago.pt")):
+            if getattr(args, attr) is None:
+                setattr(args, attr, args.work / "export" / default)
     args.func(args)
 
 

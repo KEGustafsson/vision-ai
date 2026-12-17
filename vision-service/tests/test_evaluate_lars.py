@@ -9,6 +9,8 @@ import math
 import sys
 from pathlib import Path
 
+import pytest
+
 TRAINING = Path(__file__).resolve().parents[2] / "training"
 sys.path.insert(0, str(TRAINING))
 import archipelago_data as ad  # noqa: E402
@@ -101,3 +103,47 @@ def test_one_prediction_counts_for_one_object_and_conf_is_the_operating_point(tm
     assert r["vessel"]["recall"] == 0.5  # the 0.2 detection is below conf
     assert r["vessel"]["ap50"] == 1.0  # ...but counts for AP over all confidences
     assert el.score(gt, {str(path): preds[str(path)][:1]})["vessel"]["recall"] == 0.5
+
+
+def _two_splits(tmp_path):
+    root = tmp_path / "lars"
+    for split, name, segs in (
+        ("train", "t.jpg", [_seg(11, 0, 0, 50, 50), _seg(15, 100, 0, 10, 10)]),
+        ("val", "v.jpg", [_seg(11, 0, 0, 50, 50)]),
+    ):
+        (root / split / "images").mkdir(parents=True)
+        (root / split / "images" / name).write_bytes(b"")
+        ann = {
+            "categories": CATS,
+            "images": [{"id": 1, "file_name": name}],
+            "annotations": [{"image_id": 1, "segments_info": segs}],
+        }
+        (root / split / "panoptic_annotations.json").write_text(json.dumps(ann))
+    return root
+
+
+def test_splits_choose_what_is_scored(tmp_path):
+    root = _two_splits(tmp_path)
+    assert sorted(el.read_lars(root)) == ["train/t", "val/v"]
+    assert sorted(el.read_lars(root, ("val",))) == ["val/v"]
+    assert el._splits("val") == ("val",) and el._splits("val,train") == ("train", "val")
+    with pytest.raises(SystemExit):  # LaRS publishes no test labels
+        el.main(["--lars", str(root), "--model", "coco=x.pt", "--splits", "test"])
+
+
+def test_main_scores_val_only_and_writes_strict_json(tmp_path, monkeypatch):
+    root = _two_splits(tmp_path)
+    seen = []
+    monkeypatch.setattr(el, "predict", lambda spec, paths, device: seen.append(paths) or {})
+    el.main(["--lars", str(root), "--model", "coco=x.pt", "--splits", "val", "--device", "cpu"])
+    assert [Path(p).name for p in seen[0]] == ["v.jpg"]
+    assert not (root / "evaluation_lars.json").exists()  # the train+val report is kept
+
+    def strict(c):
+        raise ValueError(f"not JSON: {c}")
+
+    text = (root / "evaluation_lars_val.json").read_text()
+    r = json.loads(text, parse_constant=strict)["coco=x.pt"]
+    assert r["vessel"]["n_gt"] == 1 and r["vessel"]["recall"] == 0.0
+    assert r["Swimmer"]["n_gt"] == 0 and r["Swimmer"]["recall"] is None
+    assert r["vessel"]["precision"] is None

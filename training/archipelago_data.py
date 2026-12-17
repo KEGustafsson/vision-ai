@@ -30,10 +30,13 @@ to a YOLO trainer, which has no ignore label. A COCO-trained teacher finds the
 people (and small boats) ABOships omits; an ABOships-trained teacher gives COCO
 boats a type and finds buoys.
 
-The rest: sequence-grouped splits (frames from one video never straddle train
-and test), repeat-factor sampling (rare classes such as buoy are seen more often
-in training), and an evaluation that scores each source only on the classes it
-actually labels, so models with different class sets compare fairly.
+The rest: splits (ABOships-PLUS keeps its published per-image split, which is
+not video-disjoint: neighbouring frames of one video can sit in train and test;
+the splits made here, for SeaDronesSee, LaRS and data without a published split,
+keep each video or scene in one split), repeat-factor sampling (rare classes
+such as buoy are seen more often in training), and an evaluation that scores
+each source only on the classes it actually labels, so models with different
+class sets compare fairly.
 
 LaRS (optional third source, see read_lars_panoptic) adds water-level scenes
 from many waters with swimmers, paddle boards and small buoys. Its licence is
@@ -48,6 +51,7 @@ few dozen pixels in a 4K frame and would all but vanish if the frame were shrunk
 
 from __future__ import annotations
 
+import filecmp
 import hashlib
 import json
 import math
@@ -186,7 +190,7 @@ class ImageRecord:
     height: int
     boxes: List[Box]
     split: Optional[str] = None  # train | val | test, set by the reader or assign_splits
-    group: str = ""  # images of one group never straddle splits
+    group: str = ""  # splits made here keep a group together (published splits may not)
     small_person: bool = False  # COCO: holds a person under 1% of the frame
     ignore: List[Box] = field(default_factory=list)  # labelled objects with no class of ours
 
@@ -509,7 +513,9 @@ def image_resolver(roots: Sequence[Path]) -> Callable[[str, Path], Optional[Path
 
     Tries the name relative to the annotation file's folder (and its parent and
     images/ subfolder), then relative to each root, then by base name anywhere
-    under the roots. The base-name index is built once, on first need.
+    under the roots: the one file of that name, or, when several share it, the
+    one whose trailing path components equal the name's (None unless exactly
+    one does). The base-name index is built once, on first need.
     """
     index: Dict[str, List[Path]] = {}
 
@@ -536,10 +542,11 @@ def image_resolver(roots: Sequence[Path]) -> Callable[[str, Path], Optional[Path
         hits = index.get(rel.name, [])
         if len(hits) == 1:
             return hits[0]
-        for hit in hits:  # several with that name: the one whose path ends with it
-            if hit.as_posix().endswith(rel.as_posix()):
-                return hit
-        return None
+        # Several with that name: the one whose path ends with the name's
+        # components (whole folder names, not a string suffix), if only one does.
+        n = len(rel.parts)
+        ends = [hit for hit in hits if hit.parts[-n:] == rel.parts]
+        return ends[0] if len(ends) == 1 else None
 
     return resolve
 
@@ -660,13 +667,18 @@ def assign_splits(
 ) -> None:
     """Give every record without a split one, keeping each video in one split.
 
-    ABOships-PLUS frames are 15 s apart from whole-day videos: neighbours look
-    alike, so a frame-level random split would put near-copies of test frames in
-    training and overstate accuracy. Frames are grouped by video (name minus
-    frame number). If names carry no usable video id (fewer than
-    ``min_groups`` groups), runs of ``block`` consecutive frames (10 min at one
-    frame per 15 s) are grouped instead. Each group goes to train/val/test by a
-    stable hash, so re-running gives the same split.
+    Records that already have a split keep it: ABOships-PLUS's published
+    train/val/test files set one for every image, so its split is used as
+    published, and that split is not video-disjoint (neighbouring frames of one
+    video can be in train and test). This applies only to frames read without a
+    split (an annotation file whose name names none). Such frames are 15 s apart
+    from whole-day videos: neighbours look alike, so a frame-level random split
+    would put near-copies of test frames in training and overstate accuracy.
+    Frames are grouped by video (name minus frame number). If names carry no
+    usable video id (fewer than ``min_groups`` groups), runs of ``block``
+    consecutive frames (10 min at one frame per 15 s) are grouped instead. Each
+    group goes to train/val/test by a stable hash, so re-running gives the same
+    split.
     """
     todo = [r for r in records if r.split is None]
     groups = {sequence_key(r.path.name) for r in todo}
@@ -833,15 +845,15 @@ def write_dataset(records: Sequence[ImageRecord], out: Path, copy: bool = False)
     image's original boxes, so harmonising can be re-run from scratch.
     """
     out = Path(out)
-    seen: Dict[str, int] = {}
+    used: set = set()  # every key given so far, suffixed ones included
     entries = []
     for r in records:
         key = r.key
-        if key in seen:  # two sources or folders with one file name
-            seen[key] += 1
-            key = f"{key}_{seen[r.key]}"
-        else:
-            seen[key] = 0
+        n = 0
+        while key in used:  # two sources or folders with one file name
+            n += 1
+            key = f"{r.key}_{n}"
+        used.add(key)
         ext = r.path.suffix.lower() or ".jpg"
         img = out / "images" / r.split / f"{key}{ext}"
         _place(r.path, img, copy)
@@ -929,6 +941,9 @@ def image_file(out: Path, entry: dict) -> Path:
 
 
 REPEAT_TAG = "__rep"
+# In the dataset folder while harmonize rewrites labels and images in place: a
+# run that stopped part-way leaves it, and train refuses such a dataset.
+HARMONIZE_MARKER = ".harmonize_incomplete"
 
 
 def clear_repeats(out: Path) -> int:
@@ -955,8 +970,10 @@ def restore(out: Path, manifest: dict) -> None:
         img = image_file(out, e)
         if img.is_symlink() and manifest.get("copy") is False:
             continue
-        if img.exists() and not img.is_symlink() and manifest.get("copy"):
-            if img.stat().st_mtime <= Path(e["original"]).stat().st_mtime:
+        if img.is_file() and not img.is_symlink() and manifest.get("copy"):
+            # A copy is kept only if it is byte-for-byte the original (a painted
+            # one differs); timestamps prove nothing either way.
+            if filecmp.cmp(img, e["original"], shallow=False):
                 continue
         _place(Path(e["original"]), img, bool(manifest.get("copy")))
 
@@ -1039,6 +1056,7 @@ def harmonize(
     abo_teacher: Sequence[Det] = (),
     bands: Bands = Bands(),
     fixed_ignore: Sequence[Box] = (),
+    pad: float = 0.15,
 ) -> Harmonized:
     """Reconcile one image's labels with what the teachers see.
 
@@ -1073,9 +1091,10 @@ def harmonize(
         horizon is full of unlabelled sailboats, which must not be taught as sea.
     ``fixed_ignore`` (LaRS floats and other floating objects, SeaDronesSee
     life-saving appliances, objects cut by a crop's edge) is painted out too.
-    A region is painted out only if that hides at most ``protect`` of any label,
-    so painting never erases a labelled object (a person on a labelled boat is
-    left alone).
+    A region is painted out only if, together with the regions already kept,
+    each grown by ``pad`` as paint_out grows it, it hides at most ``protect`` of
+    every label, so painting never erases a labelled object (a person on a
+    labelled boat is left alone). ``pad`` must be the one paint_out is given.
     """
     b = bands
     boxes = [Box(x.cls, x.x1, x.y1, x.x2, x.y2) for x in gt]
@@ -1152,17 +1171,70 @@ def harmonize(
         raise ValueError(f"unknown source {source!r}")
     ignore.extend(fixed_ignore)
 
+    # Protection is checked on what paint_out will really erase: each region
+    # grown and rounded as it paints it, and the union of every region kept so
+    # far, so several regions that each hide little cannot together hide more
+    # than ``protect`` of a label.
     kept: List[Box] = []
+    rects: List[Tuple[float, float, float, float]] = []
     for r in ignore:
-        if any(ioa(lbl, r) > b.protect for lbl in boxes):
+        rect = paint_rect(r, pad)
+        if any(_union_area(_clip_to(lbl, [*rects, rect])) > b.protect * lbl.area for lbl in boxes):
             bump("ignore skipped (covers a label)")
             continue
         if any(iou(r, k) >= b.match_iou for k in kept):
             continue
         kept.append(Box(r.cls, r.x1, r.y1, r.x2, r.y2))
+        rects.append(rect)
     if kept:
         changes["painted out"] = len(kept)
     return Harmonized(boxes=boxes, ignore=kept, changes=changes)
+
+
+def paint_rect(
+    r: Box, pad: float = 0.15, width: Optional[int] = None, height: Optional[int] = None
+) -> Tuple[int, int, int, int]:
+    """The pixels paint_out erases for region ``r``: grown by ``pad`` of its
+    size, rounded outwards, clipped to the image (to its far edges only when
+    ``width``/``height`` are given)."""
+    gx, gy = (r.x2 - r.x1) * pad, (r.y2 - r.y1) * pad
+    x1, y1 = max(0, int(math.floor(r.x1 - gx))), max(0, int(math.floor(r.y1 - gy)))
+    x2, y2 = int(math.ceil(r.x2 + gx)), int(math.ceil(r.y2 + gy))
+    if width is not None:
+        x2 = min(width, x2)
+    if height is not None:
+        y2 = min(height, y2)
+    return x1, y1, x2, y2
+
+
+def _clip_to(box: Box, rects: Iterable[Sequence[float]]) -> List[Tuple[float, ...]]:
+    """``rects`` (x1, y1, x2, y2) cut to ``box``; the empty ones dropped."""
+    out = []
+    for x1, y1, x2, y2 in rects:
+        c = (max(x1, box.x1), max(y1, box.y1), min(x2, box.x2), min(y2, box.y2))
+        if c[2] > c[0] and c[3] > c[1]:
+            out.append(c)
+    return out
+
+
+def _union_area(rects: Sequence[Sequence[float]]) -> float:
+    """Area covered by the union of axis-aligned rectangles (x1, y1, x2, y2)."""
+    xs = sorted({x for r in rects for x in (r[0], r[2])})
+    area = 0.0
+    for xa, xb in zip(xs, xs[1:]):
+        spans = sorted((r[1], r[3]) for r in rects if r[0] <= xa and r[2] >= xb)
+        covered, top, bottom = 0.0, None, None
+        for y1, y2 in spans:
+            if bottom is None or y1 > bottom:
+                if bottom is not None:
+                    covered += bottom - top
+                top, bottom = y1, y2
+            else:
+                bottom = max(bottom, y2)
+        if bottom is not None:
+            covered += bottom - top
+        area += (xb - xa) * covered
+    return area
 
 
 def paint_out(image, regions: Sequence[Box], pad: float = 0.15):
@@ -1181,9 +1253,7 @@ def paint_out(image, regions: Sequence[Box], pad: float = 0.15):
     h, w = out.shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
     for r in regions:
-        gx, gy = (r.x2 - r.x1) * pad, (r.y2 - r.y1) * pad
-        x1, y1 = max(0, int(math.floor(r.x1 - gx))), max(0, int(math.floor(r.y1 - gy)))
-        x2, y2 = min(w, int(math.ceil(r.x2 + gx))), min(h, int(math.ceil(r.y2 + gy)))
+        x1, y1, x2, y2 = paint_rect(r, pad, w, h)
         mask[y1:y2, x1:x2] = 255
     return cv2.inpaint(out, mask, 5, cv2.INPAINT_TELEA)
 
@@ -1243,6 +1313,10 @@ SOURCE_GROUPS = {
     "lars": ("person", "vessel", "buoy"),
     "sds": ("person", "vessel", "buoy"),
 }
+# Sources whose vessel labels carry a type (power/sail/ship). COCO, LaRS and
+# SeaDronesSee label a generic boat (read as "boat"), which says nothing about
+# its type, so type_acc is not scored on them; recall still is.
+TYPED_VESSEL_SOURCES = ("abo",)
 
 
 @dataclass
@@ -1287,9 +1361,11 @@ def evaluate(
     ``preds``: image key → predictions with canonical labels, in pixels.
     Within a group, matching ignores the finer type (a "ship" found as a "boat"
     still counts), so models with different class sets compare fairly; for the
-    vessel group, ``type_acc`` then reports how often the type was right.
+    vessel group, ``type_acc`` then reports how often the type was right, on
+    the sources that label a type (TYPED_VESSEL_SOURCES; NaN elsewhere).
     Returns, per "source/group": n_gt, ap50, precision and recall at ``conf``,
-    recall on small objects (area < ``small_px``), and type_acc.
+    recall on small objects (area < ``small_px``), and type_acc. Undefined
+    metrics are NaN; write the result with json_safe.
     """
     results: Dict[str, Dict[str, float]] = {}
     for source, groups in SOURCE_GROUPS.items():
@@ -1336,7 +1412,11 @@ def evaluate(
                             g = gts[j2]
                             if g.area < small_px:
                                 small_hit += 1
-                            if group == "vessel" and p.label in ("boat", "sailboat", "ship"):
+                            if (
+                                group == "vessel"
+                                and source in TYPED_VESSEL_SOURCES
+                                and p.label in ("boat", "sailboat", "ship")
+                            ):
                                 typed += 1
                                 typed_ok += p.label == CLASS_NAMES[g.cls]
                         else:
@@ -1350,3 +1430,15 @@ def evaluate(
                 "type_acc": typed_ok / typed if typed else float("nan"),
             }
     return results
+
+
+def json_safe(value):
+    """``value`` with every non-finite float (an undefined metric's NaN) as None,
+    so it can be written as strict JSON (json.dumps(..., allow_nan=False))."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: json_safe(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [json_safe(v) for v in value]
+    return value

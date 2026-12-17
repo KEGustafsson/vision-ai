@@ -44,7 +44,9 @@ AutoBatch on a 6 GB RTX 2060 (batch 10) and early stopping. It stopped at epoch
 ## Evaluation (test split, 1,555 images, imgsz 768, conf 0.35)
 
 The test images are v1's: the training data does not overlap them. v11's rows
-come from `../v11/evaluation_test.json`.
+come from `../v11/evaluation_test.json`. The ABOships-PLUS split is the published one,
+which is not video-disjoint: neighbouring frames of one video can be in both
+train and test, so the ABOships rows are somewhat optimistic.
 
 | Row | Model | ap50 | recall | precision | small_recall | type_acc |
 |---|---|---|---|---|---|---|

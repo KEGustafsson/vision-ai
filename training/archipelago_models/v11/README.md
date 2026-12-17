@@ -42,7 +42,9 @@ AutoBatch on a 6 GB RTX 2060 (batch 10) and early stopping. It stopped at epoch
 
 ## Evaluation (test split, 1,555 images, imgsz 768, conf 0.35)
 
-The test images are v1's: the training data does not overlap them.
+The test images are v1's: the training data does not overlap them. The ABOships-PLUS split is the published one,
+which is not video-disjoint: neighbouring frames of one video can be in both
+train and test, so the ABOships rows are somewhat optimistic.
 
 | Row | Model | ap50 | recall | precision | small_recall | type_acc |
 |---|---|---|---|---|---|---|
@@ -95,6 +97,11 @@ v1's 640 values are in `evaluation_test_640_4models.json`.
 
 ## On the boat (Xavier NX, at 640)
 
+The published images never contain the archipelago model: it is copied into the
+deepstream volume by hand, as below. The steps are written for the Xavier NX
+(JetPack 5); on an Orin (JetPack 6, e.g. an Orin Nano Super) use
+`docker-compose.deepstream.yml` instead of `docker-compose.deepstream-xavier.yml`.
+
 Copy `archipelago_640.onnx` to the folder on the boat that holds
 `docker-compose.deepstream-xavier.yml` and `.env`. Then run:
 
@@ -129,14 +136,16 @@ batch. Each batch therefore has about 83 ms.
 
 - **Status:** `curl -s localhost:7000/health` should show `"status": "ok"`,
   `"model": "archipelago"` and `pipeline_restarts: 0`.
-- **Inference time:** each event carries `inference.latency_ms`. Compare it with
-  coco's before the switch:
+- **Events per second:** the container emits one event per processed frame
+  per camera. Count them over the last few seconds (`inference.latency_ms` is
+  no guide here: on DeepStream it is not the inference cost):
 
   ```bash
-  curl -s 'localhost:7000/events/recent?n=200' | python3 -c "import json,sys,statistics as s; e=json.load(sys.stdin); print({c: round(s.median(x['inference']['latency_ms'] for x in e if x['camera']==c),1) for c in {x['camera'] for x in e}})"
+  curl -s 'localhost:7000/events/recent?n=200' | python3 -c "import json,sys; from datetime import datetime as d; e=json.load(sys.stdin); t=lambda x: d.fromisoformat(x['timestamp'].replace('Z','+00:00')).timestamp(); print({c: round((len(v)-1)/(max(v)-min(v)),1) for c in {x['camera'] for x in e} for v in [[t(x) for x in e if x['camera']==c]]})"
   ```
 
-  Over about 80 ms means it is not keeping up.
+  Each camera should come close to `server.target_fps` (12 here; 6–12/s
+  depending on the setting). Clearly fewer means it is not keeping up.
 - **GPU load:** `tegrastats` shows GPU load as `GR3D_FREQ`. Pinned at ~99% means
   it is not keeping up.
 - **The picture:** on the MJPEG view (`/stream/forward.mjpg`), the overlay
@@ -155,8 +164,8 @@ GPU as `coco`. Its ONNX is in git history at commit `9812f57`.
 The coco model's 768 engine is still in the volume.
 
 **After an image update:** the container refreshes the volume from the new
-image. If that image contains an `archipelago.onnx`, it replaces this one. Check
-its checksum and copy the 640 file again if needed.
+image and removes the old engines. The image contains no `archipelago.onnx`, so
+your copy stays; the first start builds its engine again (minutes).
 
 ## The trials that led here
 
