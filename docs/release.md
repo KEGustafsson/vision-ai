@@ -31,7 +31,9 @@ Tags:
 The CPU, TensorRT and DeepStream images carry the YOLO11n weights. Each
 DeepStream image also carries the ONNX and the nvinfer parser for its
 DeepStream version. The TensorRT engine is never in an image, because an
-engine only runs on the board and TensorRT version that built it.
+engine only runs on the board and TensorRT version that built it. Nor is the
+archipelago model (AGPL weights you may have trained privately): copy it into
+the volume yourself ([training-archipelago.md](training-archipelago.md#use-it)).
 
 Run the image whose version matches the Signal K plugin. Both sides use the
 `DetectionEvent` contract (`docs/event-schema.md`), and a matching release is
@@ -135,8 +137,8 @@ docker compose -f docker-compose.deepstream.yml up -d
 On DeepStream the container notices that the image changed and, on its first
 start, copies the new image's ONNX, pgie configs and labels into its volume
 and deletes every engine in it, then builds a new one (several minutes again).
-Files you added, such as another model's ONNX, are kept, but their engines are
-deleted too, so the first start with that model rebuilds its engine as well.
+Files you added, such as another model's ONNX (`archipelago.onnx`), are kept,
+but their engines are deleted too, so the first start with that model rebuilds its engine as well.
 An edit made inside the volume to one of the image's own files (say a pgie
 setting) is replaced: keep such tuning in a source build, or re-apply it. If a
 refresh is interrupted, the next start runs it again. The same happens when

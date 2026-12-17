@@ -22,10 +22,13 @@ services:
     restart: unless-stopped
     environment:
       VISION_MODE: cpu
-      # Detection model and its weights: coco/yolo11n.pt by default, or
-      # archipelago/archipelago.pt with the mount below (docs/training-archipelago.md).
-      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-coco}
-      VISION_MODEL_PT: ${VISION_MODEL_PT:-yolo11n.pt}
+      # Detection model and its weights. Left empty, the calibration YAML
+      # decides (coco/yolo11n.pt unless a mounted config says otherwise); set
+      # both in .env to override it, e.g. archipelago/archipelago.pt with the
+      # archipelago.pt mount below. The image never contains the archipelago
+      # model: you supply it (docs/training-archipelago.md).
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
+      VISION_MODEL_PT: ${VISION_MODEL_PT:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL:?set VISION_CAMERA_AFT_URL in .env}
     # volumes:

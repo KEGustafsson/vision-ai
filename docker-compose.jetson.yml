@@ -25,7 +25,11 @@ services:
       VISION_MODE: jetson
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL}
-      VISION_MODEL_ENGINE: yolo11n.engine
+      # Detection model and its engine, e.g. archipelago/archipelago.engine, from
+      # .env. An empty VISION_DETECTOR_MODEL leaves config/jetson.yaml's choice;
+      # the engine keeps its yolo11n.engine default (docs/training-archipelago.md).
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
+      VISION_MODEL_ENGINE: ${VISION_MODEL_ENGINE:-yolo11n.engine}
     volumes:
       - ./vision-service/models:/opt/vision-service/models
       # Site calibration (horizon_y, height_m, hfov, bearing offsets) lives in

@@ -749,6 +749,12 @@ together. Pick it with `detector.model` in `config/deepstream.yaml` (or the
 | `marine-surveillance` | `deepstream/pgie_marine_surveillance.txt` | 7 marine (boat, buoy, kayak, sailboat, speedboat, vessel, warship) |
 | `archipelago` | `deepstream/pgie_archipelago.txt` | 5 (person, boat, sailboat, ship, buoy): COCO + ABOships-PLUS, you train it; see [training-archipelago.md](training-archipelago.md) |
 
+The archipelago ONNX is never baked into an image (`.dockerignore` keeps
+`archipelago*.onnx` out of the build context): put `archipelago.onnx` in the
+bind-mounted `vision-service/deepstream/` (source build) or copy it into the
+`deepstream` volume (release image), as in
+[training-archipelago.md](training-archipelago.md#use-it).
+
 All models use a deepstream-yolo-compatible YOLO ONNX and the SAME custom parser
 (YOLO11 shares YOLOv8's output layout) — only the ONNX weights, input size, label
 file, and `num-detected-classes` differ, so switching is purely a config change.

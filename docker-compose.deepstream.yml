@@ -33,6 +33,9 @@ services:
     runtime: nvidia
     environment:
       VISION_MODE: deepstream
+      # Detection model (detector.model), e.g. archipelago, from .env. Left
+      # empty, config/deepstream.yaml decides (docs/training-archipelago.md).
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL}
     volumes:
@@ -53,7 +56,8 @@ services:
       # a fresh clone) is seeded here automatically on first start by the image's
       # entrypoint, so a from-scratch build needs no hand-placed model. For an
       # ALTERNATIVE model the host dir must hold its ONNX (forward-watch /
-      # marine-surveillance — see docs/jetson-setup.md).
+      # marine-surveillance / archipelago — see docs/jetson-setup.md and
+      # docs/training-archipelago.md; the image never contains archipelago.onnx).
       - ./vision-service/deepstream:/opt/vision-service/deepstream
       # TensorRT-backend engines for the jetson (non-deepstream) path; harmless
       # here, kept so switching VISION_MODE doesn't lose the cached engine.

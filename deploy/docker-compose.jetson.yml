@@ -19,8 +19,9 @@ services:
     environment:
       VISION_MODE: jetson
       # Detection model and its engine: coco/yolo11n.engine by default, or
-      # archipelago/archipelago.engine (docs/training-archipelago.md).
-      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-coco}
+      # archipelago/archipelago.engine set in .env (docs/training-archipelago.md).
+      # An empty VISION_DETECTOR_MODEL leaves the calibration YAML's choice.
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
       VISION_MODEL_ENGINE: ${VISION_MODEL_ENGINE:-yolo11n.engine}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL:?set VISION_CAMERA_AFT_URL in .env}

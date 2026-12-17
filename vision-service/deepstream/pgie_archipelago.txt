@@ -6,12 +6,19 @@
 #
 # MODEL SOURCE
 # ============
-# Not published: you train it (a desktop GPU takes a few hours). See
+# Not published, and never in an image (the build context excludes
+# archipelago*.onnx): you train it (a desktop GPU takes a few hours) and copy
+# archipelago.onnx into this directory (the deepstream volume for a release
+# image; the bind-mounted vision-service/deepstream/ for a source build). See
 # docs/training-archipelago.md. The last step,
-#   python3 training/train_archipelago.py export --run <dir>
+#   python3 training/train_archipelago.py export \
+#     --weights <run>/weights/best.pt \
+#     --out vision-service/deepstream/archipelago.onnx \
+#     --pt-out vision-service/models/archipelago.pt
 # does a stock ONNX export at --imgsz (default 768, the same as detector.imgsz)
 # and runs it through scripts/convert_to_deepstream.py, writing archipelago.onnx
-# here and regenerating labels_archipelago.txt.
+# to --out and regenerating labels_archipelago.txt beside it. Without --out it
+# writes to the training work folder instead.
 #
 # 5 classes (training order, asserted at export):
 #   0=person 1=boat 2=sailboat 3=ship 4=buoy

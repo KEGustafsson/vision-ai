@@ -406,13 +406,17 @@ def _apply_env(raw: dict) -> dict:
                 f"VISION_PORT must be an integer, got {env['VISION_PORT']!r}"
             )
     det = raw.setdefault("detector", {})
-    if "VISION_MODEL_PT" in env:
+    # The model variables are skipped when EMPTY, not only when unset: the
+    # compose files pass them as `${VAR:-}` so an operator can set them in .env,
+    # and an unset .env entry must leave a mounted YAML's detector.model /
+    # model_pt / model_engine in force rather than override it with "".
+    if env.get("VISION_MODEL_PT"):
         det["model_pt"] = env["VISION_MODEL_PT"]
-    if "VISION_MODEL_ENGINE" in env:
+    if env.get("VISION_MODEL_ENGINE"):
         det["model_engine"] = env["VISION_MODEL_ENGINE"]
     # Model selector (coco | forward-watch | marine-surveillance | archipelago);
     # see DetectorConfig.model.
-    if "VISION_DETECTOR_MODEL" in env:
+    if env.get("VISION_DETECTOR_MODEL"):
         det["model"] = env["VISION_DETECTOR_MODEL"]
     # Per-camera URL overrides
     cams = {c["name"]: c for c in raw.get("cameras", [])}
