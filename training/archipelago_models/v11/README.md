@@ -65,9 +65,9 @@ scores on that split are not comparable with these.
 | abo/buoy | archipelago v10 | 0.723 | 0.666 | 0.769 | 0.620 | |
 | abo/buoy | **archipelago v11** | **0.745** | **0.687** | 0.754 | **0.642** | |
 | coco/vessel | coco (yolo11n) | 0.425 | 0.255 | **0.720** | 0.080 | |
-| coco/vessel | archipelago v1 | 0.417 | 0.326 | 0.719 | 0.140 | 0.848 |
-| coco/vessel | archipelago v10 | 0.467 | 0.376 | 0.716 | 0.140 | **0.906** |
-| coco/vessel | **archipelago v11** | **0.499** | **0.418** | 0.711 | **0.180** | 0.864 |
+| coco/vessel | archipelago v1 | 0.417 | 0.326 | 0.719 | 0.140 | |
+| coco/vessel | archipelago v10 | 0.467 | 0.376 | 0.716 | 0.140 | |
+| coco/vessel | **archipelago v11** | **0.499** | **0.418** | 0.711 | **0.180** | |
 
 Person precision is below `coco`'s (0.825 against 0.897). At conf 0.35, v11
 raises somewhat more false person detections than `coco`, while finding many
@@ -145,10 +145,11 @@ batch. Each batch therefore has about 83 ms.
   no guide here: on DeepStream it is not the inference cost):
 
   ```bash
-  curl -s 'localhost:7000/events/recent?n=200' | python3 -c "import json,sys; from datetime import datetime as d; e=json.load(sys.stdin); t=lambda x: d.fromisoformat(x['timestamp'].replace('Z','+00:00')).timestamp(); print({c: round((len(v)-1)/(max(v)-min(v)),1) for c in {x['camera'] for x in e} for v in [[t(x) for x in e if x['camera']==c]]})"
+  curl -s 'localhost:7000/events/recent?n=200' | python3 -c "import json,sys,time; from datetime import datetime as d; e=json.load(sys.stdin); now=time.time(); t=lambda x: d.fromisoformat(x['timestamp'].replace('Z','+00:00')).timestamp(); print({c: round(sum(1 for x in e if x['camera']==c and t(x)>now-5)/5,1) or 'STALE' for c in {x['camera'] for x in e}})"
   ```
 
-  Each camera should come close to `server.target_fps` (12 here; 6–12/s
+  It counts only the last 5 s of wall-clock time, so a camera that has stopped
+  shows `STALE` rather than its old rate. Each camera should come close to `server.target_fps` (12 here; 6–12/s
   depending on the setting). Clearly fewer means it is not keeping up.
 - **GPU load:** `tegrastats` shows GPU load as `GR3D_FREQ`. Pinned at ~99% means
   it is not keeping up.

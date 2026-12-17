@@ -7,7 +7,7 @@
   "small_person_share": 0.5
  },
  "annotations": {
-  "url": "http://images.cocodataset.org/annotations/annotations_trainval2017.zip",
+  "url": "https://s3.amazonaws.com/images.cocodataset.org/annotations/annotations_trainval2017.zip",
   "sha256": "113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268"
  },
  "images": {

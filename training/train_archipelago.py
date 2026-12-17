@@ -64,8 +64,14 @@ ABO_DAY_RECIPE = RECIPE_DIR / "aboships_plus_day_splits.json"
 sys.path.insert(0, str(TRAINING_DIR))
 import archipelago_data as ad  # noqa: E402
 
-COCO_ANN_URL = "http://images.cocodataset.org/annotations/annotations_trainval2017.zip"
-COCO_IMG_URL = "http://images.cocodataset.org/{split}/{file}"
+# Over HTTPS: images.cocodataset.org has no certificate of its own, so it is
+# reached through its S3 bucket's path-style address.
+COCO_BASE = "https://s3.amazonaws.com/images.cocodataset.org"
+COCO_ANN_URL = COCO_BASE + "/annotations/annotations_trainval2017.zip"
+COCO_IMG_URL = COCO_BASE + "/{split}/{file}"
+# sha256 of the official annotations_trainval2017.zip: nothing is extracted
+# from a zip that differs (None turns the check off, for tests with fake zips).
+COCO_ANN_SHA256: Optional[str] = "113a836d90195ee1f884e704da6304dfaaecff1f023f49b6ca93c4aaae470268"
 COCO_SETS = (("train2017", "train"), ("val2017", "val"))
 # Images per model.predict call. Recent Ultralytics runs a list of paths as ONE
 # batch (it ignores batch=), so this is the GPU batch: 8 YOLO11x images at 1280
@@ -170,6 +176,11 @@ def _ensure_annotations(coco: Path, zpath: Path, members: Sequence[str]) -> None
     if not zpath.is_file():
         print(f"downloading COCO annotations (253 MB) → {zpath}")
         _download(COCO_ANN_URL, zpath)
+    if COCO_ANN_SHA256 and _sha256(zpath) != COCO_ANN_SHA256:
+        raise SystemExit(
+            f"{zpath} is not the official COCO 2017 annotations zip (sha256 differs from "
+            f"{COCO_ANN_SHA256[:12]}…): delete it and run fetch-coco again"
+        )
     with zipfile.ZipFile(zpath) as z:
         for m in todo:
             z.extract(m, coco)
@@ -244,9 +255,9 @@ def cmd_fetch_coco(args) -> None:
         recipe = json.loads(COCO_RECIPE.read_text())
         want = recipe.get("annotations", {}).get("sha256")
         if want and zpath.is_file() and _sha256(zpath) != want:
-            print(
-                f"WARNING: {zpath} differs from the recipe's (sha256 {want[:12]}…); the "
-                "selection may not match these annotations"
+            raise SystemExit(
+                f"{zpath} differs from the recipe's annotations (sha256 {want[:12]}…): "
+                "delete it and run fetch-coco again"
             )
         print(f"using the recipe's COCO selection ({COCO_RECIPE.relative_to(REPO_DIR)})")
         keep = {f: set(v) for f, v in recipe["images"].items()}
@@ -666,7 +677,16 @@ def _train_kwargs(args, run_name: str) -> dict:
 
 def cmd_teacher(args) -> None:
     manifest = ad.load_manifest(args.data)
+    token = ad.claim_dataset(args.data, "teacher")
     ad.restore(args.data, manifest)  # train on ABOships' own labels, not harmonised ones
+    token = ad.settle_dataset(args.data, token)
+    try:
+        _train_teacher(args, manifest)
+    finally:
+        ad.release_dataset(args.data, token)
+
+
+def _train_teacher(args, manifest: dict) -> None:
     lists = {}
     for split in ("train", "val"):
         # The paths under images/ (not the symlink targets): the trainer finds
@@ -729,8 +749,8 @@ def cmd_harmonize(args) -> None:
     manifest = ad.load_manifest(args.data)
     # Labels and images are rewritten in place from here on: until the report
     # is written, the dataset is neither prepare's nor a finished harmonize's.
-    marker = args.data / ad.HARMONIZE_MARKER
-    marker.write_text("harmonize started; rerun it before train\n")
+    # The mark stays if this run stops early, so train refuses the mixed dataset.
+    token = ad.claim_dataset(args.data, "harmonize")
     ad.restore(args.data, manifest)
     entries = [e for e in manifest["images"] if e["split"] in ("train", "val")]
     paths = [str(ad.image_file(args.data, e)) for e in entries]
@@ -787,18 +807,27 @@ def cmd_harmonize(args) -> None:
         "changes": totals,
     }
     (args.data / "harmonize_report.json").write_text(json.dumps(report, indent=1))
-    marker.unlink()
+    ad.release_dataset(args.data, token)
     print(json.dumps(report, indent=1))
 
 
 def cmd_train(args) -> None:
     _check_distill(args)
-    if (args.data / ad.HARMONIZE_MARKER).exists():
-        raise SystemExit(
-            f"{args.data}: harmonize did not finish (it left {ad.HARMONIZE_MARKER}), so "
-            "labels and images are part harmonised; run harmonize again before train"
+    ad.check_trainable(args.data)
+    if not (args.data / "harmonize_report.json").is_file():
+        print(
+            f"note: {args.data} is not harmonised (no harmonize_report.json; teacher's "
+            "restore undoes it): training on the labels as prepare wrote them"
         )
     manifest = ad.load_manifest(args.data)
+    token = ad.claim_dataset(args.data, "train")
+    try:
+        _train_model(args, manifest, token)
+    finally:
+        ad.release_dataset(args.data, token)
+
+
+def _train_model(args, manifest: dict, token: str) -> None:
     ad.clear_repeats(args.data)
     train = [e for e in manifest["images"] if e["split"] == "train"]
     classes = {e["key"]: ad.label_classes(ad.label_file(args.data, e)) for e in train}
@@ -806,6 +835,7 @@ def cmd_train(args) -> None:
         ad.repeat_factors(classes, args.rfs_threshold, args.max_repeat), args.seed
     )
     added = ad.make_repeats(args.data, manifest, counts)
+    ad.settle_dataset(args.data, token)
     print(f"repeat-factor sampling: {len(train)} training images + {added} repeats")
     _clear_caches(args.data)
     data_yaml = ad.write_data_yaml(args.data, train="images/train")

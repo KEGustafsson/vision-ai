@@ -25,7 +25,7 @@ AutoBatch on a 6 GB RTX 2060 (batch 10 for the teacher, 14 for the model).
 | abo/buoy | coco (yolo11n) | 0.000 | 0.000 | | 0.000 | |
 | abo/buoy | archipelago v1 | 0.729 | 0.620 | 0.774 | 0.563 | |
 | coco/vessel | coco (yolo11n) | 0.425 | 0.255 | 0.720 | 0.080 | |
-| coco/vessel | archipelago v1 | 0.417 | 0.326 | 0.719 | 0.140 | 0.848 |
+| coco/vessel | archipelago v1 | 0.417 | 0.326 | 0.719 | 0.140 | |
 
 `coco/person` recall is below the `coco` model's, which is the
 man-overboard check the doc makes a precondition for use. The vessel and buoy

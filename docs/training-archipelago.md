@@ -136,9 +136,13 @@ python3 training/train_archipelago.py evaluate --device 0 \
 
 `prepare` reads the zip directly and extracts only the images it uses.
 `harmonize` and `train` can be re-run with other settings without preparing
-again: each starts from the labels `prepare` wrote. A `harmonize` that stops
-part way leaves a `.harmonize_incomplete` marker, and `train` refuses to run
-until `harmonize` has been run again to the end.
+again: each starts from the labels `prepare` wrote. `teacher`, `harmonize` and
+`train` mark the dataset while they use it (`.harmonize_incomplete`, with the
+step and its process id): a second run refuses to start while one is live, and
+if `teacher` or `harmonize` stops while rewriting labels or images, `train`
+refuses the mixed dataset until `harmonize` has been run again to the end.
+`teacher` undoes harmonisation (it trains on ABOships' own labels), so run
+`harmonize` after it; `train` says so if the dataset is not harmonised.
 
 To try the whole pipeline on a laptop first (any CPU, ~10 minutes, a useless
 model): add `--limit 200 --epochs 2 --teacher-epochs 2 --imgsz 320
@@ -262,6 +266,8 @@ Copy the ONNX into the `deepstream` volume and select it in the `.env` next to
 the compose file:
 
 ```bash
+# create (without starting) the container if there is none yet, e.g. after `down -v`
+docker compose -f docker-compose.deepstream.yml create vision-service
 docker compose -f docker-compose.deepstream.yml cp \
   archipelago.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
 echo "VISION_DETECTOR_MODEL=archipelago" >> .env
@@ -294,6 +300,7 @@ volume is per release, so copy it again after an update); the source build
 bind-mounts `vision-service/models/`, so skip the `cp`:
 
 ```bash
+docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
 docker compose -f docker-compose.jetson.yml cp \
   archipelago.pt vision-service:/opt/vision-service/models/
 docker compose -f docker-compose.jetson.yml run --rm vision-service \

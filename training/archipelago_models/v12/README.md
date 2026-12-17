@@ -64,8 +64,8 @@ scores on that split are not comparable with these.
 | abo/buoy | archipelago v11 | **0.745** | **0.687** | **0.754** | 0.642 | |
 | abo/buoy | **archipelago v12** | 0.723 | 0.685 | 0.726 | **0.645** | |
 | coco/vessel | coco (yolo11n) | 0.425 | 0.255 | 0.720 | 0.080 | |
-| coco/vessel | archipelago v11 | 0.499 | 0.418 | 0.711 | 0.180 | 0.864 |
-| coco/vessel | **archipelago v12** | **0.534** | **0.454** | **0.771** | **0.220** | **0.875** |
+| coco/vessel | archipelago v11 | 0.499 | 0.418 | 0.711 | 0.180 | |
+| coco/vessel | **archipelago v12** | **0.534** | **0.454** | **0.771** | **0.220** | |
 
 Against `coco` and v1 it is ahead in all 12 scored areas. Against v11 it is
 ahead or level in 10; it is behind on ABOships buoy AP50 and LaRS swimmers.

@@ -1169,6 +1169,7 @@ def test_type_accuracy_is_scored_only_where_the_label_has_a_type():
 def test_water_scenes_fetch_the_annotations_zip_when_captions_are_missing(tmp_path, monkeypatch):
     import train_archipelago as ta
 
+    monkeypatch.setattr(ta, "COCO_ANN_SHA256", None)  # a fake zip
     caps = {
         "images": [{"id": 1, "file_name": "000000000001.jpg"}],
         "annotations": [{"image_id": 1, "caption": "a man swimming in the sea"}] * 2,
@@ -1295,3 +1296,95 @@ def test_prepare_and_all_split_by_day_unless_told_published(monkeypatch):
     ta.main(["prepare", "--abo", "x.zip"])
     ta.main(["prepare", "--abo", "x.zip", "--abo-split", "published"])
     assert seen == ["day", "published"]
+
+
+def test_a_coco_annotations_zip_that_is_not_the_official_one_is_refused(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    coco = tmp_path / "coco"
+    coco.mkdir()
+    zpath = coco / "annotations_trainval2017.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("annotations/instances_val2017.json", "{}")
+    assert ta.COCO_ANN_URL.startswith("https://")
+    with pytest.raises(SystemExit, match="not the official"):
+        ta._ensure_annotations(coco, zpath, ["annotations/instances_val2017.json"])
+    assert not (coco / "annotations").exists()  # nothing extracted
+    monkeypatch.setattr(ta, "COCO_ANN_SHA256", ta._sha256(zpath))
+    ta._ensure_annotations(coco, zpath, ["annotations/instances_val2017.json"])
+    assert (coco / "annotations/instances_val2017.json").is_file()
+
+
+# ── the dataset's in-use mark ──────────────────────────────────────────────────
+def _dead_pid():
+    pid = 999_999
+    while ad._pid_alive(pid):
+        pid -= 1
+    return pid
+
+
+def _mark(data, step, pid, phase):
+    (data / ad.HARMONIZE_MARKER).write_text(f"{step} {pid} abc {phase}\n")
+
+
+def test_a_live_run_holds_the_dataset_and_a_dead_ones_mark_is_taken_over(tmp_path):
+    _mark(tmp_path, "harmonize", os.getppid(), "writing")  # a live, other process
+    with pytest.raises(SystemExit, match="is using this dataset"):
+        ad.claim_dataset(tmp_path, "teacher")
+    with pytest.raises(SystemExit, match="is using this dataset"):
+        ad.check_trainable(tmp_path)
+    _mark(tmp_path, "harmonize", _dead_pid(), "writing")
+    token = ad.claim_dataset(tmp_path, "harmonize")  # a stopped run's mark
+    assert ad.dataset_mark(tmp_path)[:2] == ("harmonize", os.getpid())
+    _mark(tmp_path, "teacher", _dead_pid(), "writing")  # another run's mark now
+    ad.release_dataset(tmp_path, token)
+    assert (tmp_path / ad.HARMONIZE_MARKER).exists()  # never removes another run's
+
+
+def test_train_refuses_only_a_dataset_left_part_rewritten(tmp_path):
+    for step, phase, refused in (
+        ("harmonize", "writing", True),
+        ("teacher", "writing", True),  # stopped during restore
+        ("teacher", "reading", False),  # stopped while training: restore had finished
+        ("train", "writing", False),  # train redoes its own repeats
+    ):
+        _mark(tmp_path, step, _dead_pid(), phase)
+        if refused:
+            with pytest.raises(SystemExit, match="did not finish"):
+                ad.check_trainable(tmp_path)
+        else:
+            ad.check_trainable(tmp_path)
+    (tmp_path / ad.HARMONIZE_MARKER).write_text("harmonize started; rerun it before train\n")
+    with pytest.raises(SystemExit, match="did not finish"):  # the older mark format
+        ad.check_trainable(tmp_path)
+
+
+def test_settle_then_release_removes_this_runs_mark(tmp_path):
+    token = ad.claim_dataset(tmp_path, "train")
+    assert ad.dataset_mark(tmp_path)[3] == "writing"
+    ad.settle_dataset(tmp_path, token)
+    assert ad.dataset_mark(tmp_path)[3] == "reading"
+    ad.release_dataset(tmp_path, token)  # the token from before settling still matches
+    assert ad.dataset_mark(tmp_path) is None
+
+
+def test_a_teacher_stopped_during_restore_leaves_a_dataset_train_refuses(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    def boom(*a):
+        raise RuntimeError("stopped")
+
+    monkeypatch.setattr(ad, "load_manifest", lambda d: {"images": []})
+    monkeypatch.setattr(ad, "restore", boom)
+    with pytest.raises(RuntimeError):
+        ta.cmd_teacher(argparse.Namespace(data=tmp_path))
+    assert ad.dataset_mark(tmp_path)[0::3] == ("teacher", "writing")
+    monkeypatch.setattr(ad, "_pid_alive", lambda pid: False)  # as after the run ended
+    with pytest.raises(SystemExit, match="did not finish"):
+        ad.check_trainable(tmp_path)
+
+
+def test_restore_drops_the_harmonize_report(tmp_path):
+    (tmp_path / "harmonize_report.json").write_text("{}")
+    ad.restore(tmp_path, {"images": []})
+    assert not (tmp_path / "harmonize_report.json").exists()

@@ -57,8 +57,8 @@ The test images are v1's: the training data does not overlap them.
 | abo/buoy | archipelago v1 | **0.729** | 0.620 | **0.774** | 0.563 | |
 | abo/buoy | archipelago v10 | 0.723 | **0.666** | 0.769 | **0.620** | |
 | coco/vessel | coco (yolo11n) | 0.425 | 0.255 | **0.720** | 0.080 | |
-| coco/vessel | archipelago v1 | 0.417 | **0.326** | 0.719 | **0.140** | 0.848 |
-| coco/vessel | archipelago v10 | **0.467** | **0.376** | 0.716 | **0.140** | **0.906** |
+| coco/vessel | archipelago v1 | 0.417 | **0.326** | 0.719 | **0.140** | |
+| coco/vessel | archipelago v10 | **0.467** | **0.376** | 0.716 | **0.140** | |
 
 ### LaRS (new to all three models)
 

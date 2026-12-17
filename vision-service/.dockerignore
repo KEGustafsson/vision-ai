@@ -41,6 +41,10 @@ deepstream/*.engine
 deepstream/archipelago.onnx
 deepstream/archipelago*.onnx
 models/archipelago*.pt
+# export's staging copy (.archipelago.exporting.onnx) and any other hidden model
+# file: never in an image, even if an export was interrupted or runs alongside.
+deepstream/.*.onnx
+models/.*.pt
 
 # NB: other model weights (models/*.pt) and the deepstream-yolo ONNX (deepstream/*.onnx)
 # are intentionally NOT excluded — they are required build inputs for offline /

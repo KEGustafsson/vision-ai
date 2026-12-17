@@ -64,7 +64,7 @@
    "precision": 0.71875,
    "recall": 0.3262411347517731,
    "small_recall": 0.14,
-   "type_acc": 0.8478260869565217
+   "type_acc": null
   }
  },
  "archipelago-v10=runs/archipelago_v10/weights/best.pt": {
@@ -98,7 +98,7 @@
    "precision": 0.7162162162162162,
    "recall": 0.375886524822695,
    "small_recall": 0.14,
-   "type_acc": 0.9056603773584906
+   "type_acc": null
   }
  }
 }

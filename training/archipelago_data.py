@@ -59,6 +59,7 @@ import os
 import random
 import re
 import shutil
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
@@ -996,9 +997,84 @@ def image_file(out: Path, entry: dict) -> Path:
 
 
 REPEAT_TAG = "__rep"
-# In the dataset folder while harmonize rewrites labels and images in place: a
-# run that stopped part-way leaves it, and train refuses such a dataset.
+# The dataset's in-use mark: "<step> <pid> <id> <phase>". A step that rewrites
+# labels or images in place (teacher's restore, harmonize, train's repeats)
+# holds it in phase "writing", then "reading" while it only reads. A run that
+# stopped while writing leaves a mixed dataset behind, and train refuses it.
 HARMONIZE_MARKER = ".harmonize_incomplete"
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # alive, owned by someone else
+        return True
+    return True
+
+
+def dataset_mark(out: Path) -> Optional[Tuple[str, int, str, str]]:
+    """The dataset's in-use mark as (step, pid, id, phase), or None if there is none.
+    A mark in an older or unknown format reads as a stale "writing" mark."""
+    m = Path(out) / HARMONIZE_MARKER
+    if not m.is_file():
+        return None
+    parts = m.read_text().split()
+    if len(parts) == 4 and parts[1].isdigit():
+        return parts[0], int(parts[1]), parts[2], parts[3]
+    return "harmonize", 0, "", "writing"
+
+
+def claim_dataset(out: Path, step: str) -> str:
+    """Mark the dataset as being rewritten by ``step`` and return this run's mark.
+
+    Refuses while another live process holds the mark, so two runs never
+    rewrite one dataset at once. A mark a dead run left behind is taken over:
+    each claiming step restores or rewrites what it needs before using it.
+    """
+    mark = dataset_mark(out)
+    if mark and mark[1] and mark[1] != os.getpid() and _pid_alive(mark[1]):
+        raise SystemExit(
+            f"{out}: {mark[0]} (pid {mark[1]}) is using this dataset; wait for it to finish"
+        )
+    token = f"{step} {os.getpid()} {uuid.uuid4().hex} writing"
+    (Path(out) / HARMONIZE_MARKER).write_text(token + "\n")
+    return token
+
+
+def _ours(out: Path, token: str) -> bool:
+    mark = dataset_mark(out)
+    return bool(mark and mark[2] and mark[2] == token.split()[2])
+
+
+def settle_dataset(out: Path, token: str) -> str:
+    """This run has finished writing and now only reads: phase "reading"."""
+    token = token.rsplit(" ", 1)[0] + " reading"
+    if _ours(out, token):
+        (Path(out) / HARMONIZE_MARKER).write_text(token + "\n")
+    return token
+
+
+def release_dataset(out: Path, token: str) -> None:
+    """Remove this run's mark (never another run's)."""
+    if _ours(out, token):
+        (Path(out) / HARMONIZE_MARKER).unlink()
+
+
+def check_trainable(out: Path) -> None:
+    """Refuse a dataset another live run is using, or one a run left half-rewritten."""
+    mark = dataset_mark(out)
+    if not mark:
+        return
+    step, pid, _, phase = mark
+    if pid and pid != os.getpid() and _pid_alive(pid):
+        raise SystemExit(f"{out}: {step} (pid {pid}) is using this dataset; wait for it to finish")
+    if phase == "writing" and step != "train":  # train redoes its own repeats
+        raise SystemExit(
+            f"{out}: {step} did not finish (it left {HARMONIZE_MARKER}), so labels and "
+            "images are part rewritten; run harmonize again before train"
+        )
 
 
 def clear_repeats(out: Path) -> int:
@@ -1015,9 +1091,11 @@ def restore(out: Path, manifest: dict) -> None:
     """Put every label and image back as prepare wrote it.
 
     Harmonising and repeat sampling both start from here, so either can be
-    re-run with other settings without preparing the dataset again.
+    re-run with other settings without preparing the dataset again. The
+    harmonize report goes too: the labels are no longer harmonised.
     """
     clear_repeats(out)
+    (Path(out) / "harmonize_report.json").unlink(missing_ok=True)
     for e in manifest["images"]:
         lbl = label_file(out, e)
         lines = yolo_lines(entry_boxes(e), e["width"], e["height"])
