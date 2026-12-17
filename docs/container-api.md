@@ -49,7 +49,7 @@ restarting, else `"ok"`.
   "camera_errors": {},             // { "<camera>": "<last error>" } when a feed is failing
   "detection_enabled": true,       // master on/off (see POST /control `enabled`)
   "max_targets": 20,               // active per-frame detection cap
-  "labels": ["person", "vessel", "buoy"],  // active label filter; null => all
+  "labels": ["person", "vessel", "buoy"],  // active label filter as selected; null => all
   "model": "coco",                 // active detection model
   "model_labels": ["buoy", "person", "vessel"],  // labels this model can produce
   "pipeline_restarts": 0,          // DeepStream auto-restart count (0 on other backends)
@@ -98,7 +98,7 @@ annotated overlay and the event stream always agree.
   "max_targets": 20,              // per-frame cap, 1..300
   "min_target_range_m": 8,        // drop closer detections (person exempt); 0 disables
   "mode_hint": "docking",         // "underway" | "docking" | "anchored"
-  "labels": ["person", "vessel"], // canonical labels to surface; [] => all
+  "labels": ["person", "vessel"], // canonical labels to surface; [] => all (see below)
   "enabled": true,                 // master on/off: false releases cameras, stops inference
   "client_generation": 1757761234  // optional ordering token — see below
 }
@@ -106,6 +106,15 @@ annotated overlay and the event stream always agree.
 // response:
 { "applied": { "active_camera": "aft", "confidence": 0.45 } }
 ```
+
+**`labels`** filters on canonical labels, with one expansion: `"vessel"` also
+admits the vessel subtypes `boat`, `sailboat`, `ship`, `speedboat` and
+`warship` (`classmap.VESSEL_SUBTYPES`), because some models (archipelago,
+marine-surveillance) name vessels by subtype instead of emitting `"vessel"`.
+Every other label, a subtype selected on its own included, matches exactly, so
+`["ship"]` surfaces ships alone. `kayak` is not a vessel subtype. The response
+and `/health` report the selection as sent, not its expansion. The same
+expansion applies to `detector.classes` in the config.
 
 **`client_generation`** identifies the client instance that composed the
 request; the plugin stamps its own start time. A request whose token is older

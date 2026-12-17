@@ -9,6 +9,8 @@ from app.detector.classmap import (
     MODEL_LABELS,
     MODEL_MARINE_SURVEILLANCE,
     MODEL_PGIE_CONFIG,
+    VESSEL_SUBTYPES,
+    expand_labels,
     is_person_in_water,
     label_for,
     label_for_model,
@@ -137,3 +139,39 @@ def test_archipelago_label_file_matches_class_order():
     ds = Path(__file__).resolve().parents[1] / "deepstream"
     names = (ds / "labels_archipelago.txt").read_text().split()
     assert names == [label_for_model(MODEL_ARCHIPELAGO, i)[0] for i in range(5)]
+
+
+def test_vessel_selection_admits_every_vessel_subtype():
+    # The default operator selection must admit the archipelago model's vessels:
+    # it never emits the literal "vessel", so an exact match dropped them all.
+    allowed = expand_labels(["person", "vessel", "buoy"])
+    for label in ("person", "vessel", "buoy", "boat", "sailboat", "ship", "speedboat", "warship"):
+        assert label in allowed, label
+    for label in ("kayak", "debris", "log"):
+        assert label not in allowed, label
+    vessels = {label_for_model(MODEL_ARCHIPELAGO, raw)[0] for raw in (1, 2, 3)}
+    assert vessels <= allowed
+
+
+def test_subtype_selection_without_vessel_filters_exactly():
+    assert expand_labels(["ship"]) == frozenset({"ship"})
+    assert expand_labels(("boat", "buoy")) == frozenset({"boat", "buoy"})
+
+
+def test_empty_selection_means_all():
+    assert expand_labels(None) is None
+    assert expand_labels([]) is None
+
+
+def test_every_vessel_subtype_is_a_vessel_to_the_plugin():
+    # The subtypes "vessel" admits must also be vessels to AIS fusion / dark-target.
+    assert "kayak" not in VESSEL_SUBTYPES  # its own selectable type
+    assert set(VESSEL_SUBTYPES) <= _plugin_vessel_labels()
+
+
+def test_plugin_label_filter_mirrors_vessel_subtypes():
+    # The plugin re-filters on the same expansion (src/labels.ts); drift would
+    # drop targets the container surfaces.
+    src = (_PLUGIN_SRC / "labels.ts").read_text()
+    body = re.search(r"export const VESSEL_SUBTYPES[^=]*= \[(.*?)\]", src, re.S).group(1)
+    assert tuple(re.findall(r"'([^']+)'", body)) == VESSEL_SUBTYPES

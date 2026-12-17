@@ -30,7 +30,7 @@ produced the detection.
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+from typing import FrozenSet, Iterable, Optional, Tuple
 
 MODEL_COCO = "coco"
 MODEL_FORWARD_WATCH = "forward-watch"
@@ -132,6 +132,33 @@ _SYNTH_INV = {
     for lbl, remap in _MODEL_TABLES.values()
     for raw, eff in remap.items()
 }
+
+
+# Vessel subtypes that some models emit in place of the generic "vessel". COCO
+# and forward-watch collapse every craft into "vessel", but archipelago
+# (boat/sailboat/ship) and marine-surveillance (boat/sailboat/speedboat/warship
+# next to its own "vessel") keep them distinct. The operator's object-type
+# selection "vessel" means ANY vessel, so it admits these too — otherwise a
+# model that never emits the literal "vessel" would have every boat silently
+# filtered out, starving collision and dark-target alerting. "kayak" is
+# deliberately absent: it is its own selectable type.
+VESSEL_SUBTYPES = ("boat", "sailboat", "ship", "speedboat", "warship")
+
+
+def expand_labels(labels: Optional[Iterable[str]]) -> Optional[FrozenSet[str]]:
+    """The set of canonical labels an operator selection admits.
+
+    None or an empty selection means "all" and stays None (a safe default that
+    never blacks out detection). A selection containing "vessel" also admits
+    every :data:`VESSEL_SUBTYPES` label; any other label, subtypes included,
+    matches exactly — so choosing only "ship" still surfaces ships alone.
+    """
+    allowed = frozenset(labels or ())
+    if not allowed:
+        return None
+    if "vessel" in allowed:
+        allowed = allowed | frozenset(VESSEL_SUBTYPES)
+    return allowed
 
 
 def label_for(cls: int) -> str:

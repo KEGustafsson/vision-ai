@@ -19,6 +19,7 @@ from .attitude import AttitudeStore
 from .camera import create_source
 from .config import CameraConfig, Settings
 from .detector import create_detector
+from .detector.classmap import expand_labels
 from .detector.stabilizer import cap_targets_sticky, make_stabilizer
 from .geometry import (
     detect_horizon_y,
@@ -133,8 +134,9 @@ class CameraWorker(threading.Thread):
         self.min_target_range_m = settings.detector.min_target_range_m
         # Canonical labels to surface; None => all. Seeded from config, then
         # driven by the SignalK plugin's object-type selection via /control.
-        self.allowed_labels: set | None = (
-            set(settings.detector.classes) if settings.detector.classes else None)
+        # Expanded so "vessel" also admits the vessel subtypes (boat, ship, ...)
+        # that models such as archipelago emit instead.
+        self.allowed_labels: frozenset | None = expand_labels(settings.detector.classes)
         # Track ids emitted in the last event, for the sticky max-targets cap.
         self._emitted_ids: set = set()
         self.error: str | None = None
@@ -461,6 +463,10 @@ class Pipeline:
         self.active_camera: str = settings.cameras[0].name if settings.cameras else "forward"
         self.mode_hint: str | None = None
         self.enabled: bool = True
+        # The operator's object-type selection as given (None => all), reported
+        # back by labels(). Workers filter on its expansion (expand_labels).
+        self._selected_labels: list | None = (
+            sorted(set(settings.detector.classes)) if settings.detector.classes else None)
         # Boat attitude pushed by the SignalK plugin (POST /attitude), read per
         # frame for IMU horizon compensation.
         self.attitude = AttitudeStore()
@@ -478,6 +484,9 @@ class Pipeline:
         for cam in self.settings.cameras:
             w = CameraWorker(cam, self.settings, self.events, self.frames, self._log, detector,
                              attitude=self.attitude)
+            # Apply the current selection, so labels() reports what filters
+            # even if set_labels ran before start().
+            w.allowed_labels = expand_labels(self._selected_labels)
             self.workers[cam.name] = w
             w.start()
             self._log.info("started camera worker: %s", cam.name)
@@ -502,20 +511,16 @@ class Pipeline:
 
     def set_labels(self, labels: list | None) -> None:
         """Restrict surfaced detections to these canonical labels. An empty list
-        or None means "all" (a safe default — never blacks out detection)."""
-        allowed = set(labels) if labels else None
+        or None means "all" (a safe default — never blacks out detection).
+        "vessel" also admits the vessel subtypes (see expand_labels)."""
+        allowed = expand_labels(labels)
+        self._selected_labels = sorted(set(labels)) if labels else None
         for w in self.workers.values():
             w.allowed_labels = allowed
 
     def labels(self) -> list | None:
-        vals = []
-        for w in self.workers.values():
-            vals.append(None if w.allowed_labels is None else tuple(sorted(w.allowed_labels)))
-        unique = set(vals)
-        if len(unique) != 1:
-            return None
-        only = unique.pop()
-        return None if only is None else list(only)
+        """The operator's selection as set (None => all), not its expansion."""
+        return None if self._selected_labels is None else list(self._selected_labels)
 
     def set_max_targets(self, value: int) -> None:
         self.settings.detector.max_det = value

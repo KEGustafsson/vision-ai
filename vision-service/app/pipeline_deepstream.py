@@ -86,6 +86,7 @@ from .config import CameraConfig, Settings
 from .detector.base import RawTrack
 from .detector.classmap import (
     MODEL_PGIE_CONFIG,
+    expand_labels,
     label_for_model,
 )
 from .detector.stabilizer import TrackStabilizer, cap_targets_sticky, make_stabilizer
@@ -433,9 +434,13 @@ class DeepStreamPipeline:
         # written from FastAPI/uvicorn threads and read from the GLib probe thread.
         self._lock = threading.Lock()
         self._confidence: float = settings.detector.confidence
-        self._allowed_labels: Optional[frozenset] = (
-            frozenset(settings.detector.classes) if settings.detector.classes else None
+        # The operator's object-type selection as given (None => all), reported
+        # by labels(); detections are filtered on its expansion, in which
+        # "vessel" also admits the vessel subtypes (boat, ship, ...).
+        self._selected_labels: Optional[List[str]] = (
+            sorted(set(settings.detector.classes)) if settings.detector.classes else None
         )
+        self._allowed_labels: Optional[frozenset] = expand_labels(settings.detector.classes)
         self._min_target_range_m: float = settings.detector.min_target_range_m
         self._max_det: int = settings.detector.max_det
 
@@ -789,19 +794,21 @@ class DeepStreamPipeline:
                 st.min_target_range_m = value
 
     def set_labels(self, labels: Optional[list]) -> None:
-        fs = frozenset(labels) if labels else None
+        """Restrict surfaced detections to these canonical labels; empty or None
+        means "all". "vessel" also admits the vessel subtypes (expand_labels)."""
+        fs = expand_labels(labels)
+        selected = sorted(set(labels)) if labels else None
         with self._lock:
+            self._selected_labels = selected
             self._allowed_labels = fs
             for st in self._states.values():
                 st.allowed_labels = fs
 
     def labels(self) -> Optional[list]:
+        """The operator's selection as set (None => all), not its expansion."""
         with self._lock:
-            vals = {st.allowed_labels for st in self._states.values()}
-        if len(vals) != 1:
-            return None
-        only = next(iter(vals))
-        return None if only is None else sorted(only)
+            selected = self._selected_labels
+        return None if selected is None else list(selected)
 
     def set_max_targets(self, value: int) -> None:
         with self._lock:

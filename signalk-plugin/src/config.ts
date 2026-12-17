@@ -16,7 +16,7 @@ export interface PluginConfig {
   notifyCollision: boolean; // notifications.navigation.closestApproach.visionai-*
   notifyDarkTarget: boolean; // notifications.vision.darkTarget.*
   enableContextControl: boolean;
-  detectClasses: string[]; // object types to surface (person | vessel | buoy); empty => all
+  detectClasses: string[]; // object types to surface (person | vessel | buoy | ...); 'vessel' includes its subtypes; empty => all
   // Thresholds
   minConfidence: number;
   minTargetRangeM: number; // drop any detection closer than this (own-hull / very-near clutter); 0 => off
@@ -164,17 +164,21 @@ export function schema(): object {
         title: 'Object types to detect',
         description:
           'Which detections to surface, draw on the video, and alert on. ' +
-          'Person / Vessel / Buoy work with the stock COCO model; Debris / ' +
-          'Kayak / Log require the forward-watch model; Boat / Sailboat / ' +
-          'Speedboat / Warship require the marine-surveillance model (see ' +
+          '"Vessel" means any vessel: it also covers Boat / Sailboat / Ship / ' +
+          'Speedboat / Warship, so it works with every model. Pick a subtype ' +
+          'without "Vessel" to surface only that kind. ' +
+          'Person / Vessel / Buoy work with the stock COCO model; the archipelago ' +
+          'model produces Person / Boat / Sailboat / Ship / Buoy; Debris / ' +
+          'Kayak / Log require the forward-watch model; Speedboat / Warship ' +
+          'require the marine-surveillance model, which also has Boat / Sailboat (see ' +
           'detector.model in deepstream.yaml). The plugin warns if you pick ' +
           'labels the active model cannot produce. Note: man-overboard detection ' +
-          'requires "person", which only the COCO model has. Leave all unchecked ' +
-          'to detect everything.',
+          'requires "person", which only the COCO and archipelago models have. ' +
+          'Leave all unchecked to detect everything.',
         items: {
           type: 'string',
           enum: ['person', 'vessel', 'buoy', 'debris', 'kayak', 'log',
-                 'boat', 'sailboat', 'speedboat', 'warship'],
+                 'boat', 'sailboat', 'ship', 'speedboat', 'warship'],
         },
         uniqueItems: true,
         default: ['person', 'vessel', 'buoy'],
