@@ -10,6 +10,10 @@ On the boat's Xavier NX, run it at 640 with `archipelago_640.onnx` and the steps
 water with the
 [onboard verification](../../../docs/onboard-verification.md) runbook.
 
+An alternative, [v12](../v12/README.md), has the same size and cost. It finds
+more people and boats, with fewer false people, but is slightly behind v11 on
+buoys and on LaRS swimmers.
+
 | File | Where | sha256 |
 |---|---|---|
 | `archipelago.onnx` (input 768) | `vision-service/deepstream/` | `6c10deed73fd2014883175652f52be20e3f2e15126aff1cb39e5c7493dbb70f3` |
@@ -176,7 +180,8 @@ when the model is within 0.01 of the better of `coco` and v1 there.
 | v8 | 8,000 people | SGD 0.002, freeze 10 | 0.684 | 0.775 | 0.671 | 0.454 | 0.261 | 7/12 |
 | v9 | 8,000 people | SGD 0.002, freeze 5 | 0.684 | 0.783 | 0.705 | 0.498 | 0.264 | 8/12 |
 | v10 | 8,000 people | SGD 0.002 | 0.673 | 0.781 | 0.723 | 0.538 | 0.291 | 10/12 |
-| **v11** | 8,000 people | SGD 0.002, **YOLO11s** | **0.741** | **0.824** | **0.771** | **0.619** | **0.345** | **12/12** |
+| **v11** | 8,000 people | SGD 0.002, **YOLO11s** | 0.741 | 0.824 | 0.771 | 0.619 | **0.345** | 12/12 |
+| v12 | 16,000 people | SGD 0.002, YOLO11s | **0.766** | **0.841** | **0.777** | **0.638** | 0.326 | 12/12 |
 
 Some trials are not listed. v3 added LaRS to training, so it stays private
 under LaRS's licence. v5 was skipped.

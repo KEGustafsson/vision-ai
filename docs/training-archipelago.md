@@ -159,6 +159,12 @@ and set `detector.imgsz: 640`. The 640 file and the steps to install, check
 and roll back are in
 [training/archipelago_models/v11/](../training/archipelago_models/v11/README.md).
 
+An alternative, v12, is kept next to it in
+[training/archipelago_models/v12/](../training/archipelago_models/v12/README.md).
+It is the same recipe with `--person-images 16000`. It finds more people and
+boats than v11, with fewer false people, but is slightly behind on buoys and on
+LaRS swimmers.
+
 `train` also takes two more options:
 
 - `--freeze N` keeps the first N layers fixed.
