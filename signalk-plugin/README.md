@@ -106,7 +106,7 @@ without an audible alarm.
 | Notify: collision risk | on | Raises the collision alarm |
 | Notify: dark target (non-AIS) | on | Raises the dark-target alert |
 | Context-aware camera/model control | on | Picks the active camera and confidence from speed and time of day |
-| Object types to detect | person, vessel, buoy | Which detections to use; none selected means all |
+| Object types to detect | person, vessel, buoy | Which detections to use; vessel also covers boat, sailboat, ship, speedboat and warship; none selected means all |
 | Minimum detection confidence | 0.4 | Ignore weaker detections |
 | Ignore detections closer than (m) | 8 | Filters your own hull and close clutter at the source. Never applied to people (man overboard). 0 turns it off |
 | Dark-target alert range (m) | 800 | How close a vessel without AIS must be to alert |

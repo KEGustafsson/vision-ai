@@ -48,6 +48,9 @@ services:
     runtime: nvidia
     environment:
       VISION_MODE: deepstream
+      # Detection model (detector.model), e.g. archipelago, from .env. Left
+      # empty, config/deepstream.yaml decides (docs/training-archipelago.md).
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL}
     volumes:
@@ -70,7 +73,8 @@ services:
       # so absent from a fresh clone) is seeded here automatically on first start
       # by the image's entrypoint, so a from-scratch build needs no hand-placed
       # model. For an ALTERNATIVE model the host dir must hold its ONNX
-      # (forward-watch / marine-surveillance — see docs/jetson-deepstream.md).
+      # (forward-watch / marine-surveillance / archipelago — see
+      # docs/jetson-deepstream.md; the image never contains archipelago.onnx).
       # NOTE: the committed libnvdsinfer_custom_impl_Yolo.so in this dir is the
       # JetPack 6 build and is NOT what runs here — the pgie configs load the
       # JetPack 5 parser this image compiles, from /opt/vision-service/lib/

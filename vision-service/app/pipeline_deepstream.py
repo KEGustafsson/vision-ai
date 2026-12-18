@@ -86,6 +86,7 @@ from .config import CameraConfig, Settings
 from .detector.base import RawTrack
 from .detector.classmap import (
     MODEL_PGIE_CONFIG,
+    expand_labels,
     label_for_model,
 )
 from .detector.stabilizer import TrackStabilizer, cap_targets_sticky, make_stabilizer
@@ -198,6 +199,39 @@ _TRACKER_CFG_STOCK = Path(
     "/opt/nvidia/deepstream/deepstream/samples/configs/deepstream-app"
     "/config_tracker_NvDCF_perf.yml"
 )
+
+
+def stale_engine_error(pgie_cfg: Path, stale: str) -> Optional[str]:
+    """Why the selected model must not start, or None.
+
+    ``stale`` is VISION_DS_STALE_ENGINES from the container entrypoint: the
+    ONNX files whose cached TensorRT engine it could not check or remove. nvinfer
+    would run such an engine even when it was built from another ONNX, i.e. a
+    different detector than the one selected, so that model fails closed. Other
+    models in the list do not matter: they are not running.
+    """
+    names = set(stale.split())
+    if not names:
+        return None
+    onnx = None
+    for line in Path(pgie_cfg).read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "onnx-file":
+            onnx = Path(value.strip()).name
+    if onnx not in names:
+        return None
+    return (
+        f"the cached TensorRT engine for {onnx} may be built from another "
+        f"{onnx}, and the container could not check or remove it (see the "
+        "deepstream-entrypoint lines above in the log). If it says 'cannot "
+        f"hash', make deepstream/{onnx} readable or copy in a good one again. "
+        f"If it says 'cannot remove' or 'cannot record', remove "
+        f"deepstream/{onnx}_b*.engine and make the folder writable for UID "
+        "10001: on a source build with "
+        "vision-service/scripts/fix_host_permissions.sh, on a release image in "
+        "the deepstream volume (docs/training-archipelago.md shows how). Then "
+        "restart."
+    )
 
 
 def _main_chain_links(mux, pgie, tracker, of_chain, dispconv, dispcaps, probeq,
@@ -433,9 +467,13 @@ class DeepStreamPipeline:
         # written from FastAPI/uvicorn threads and read from the GLib probe thread.
         self._lock = threading.Lock()
         self._confidence: float = settings.detector.confidence
-        self._allowed_labels: Optional[frozenset] = (
-            frozenset(settings.detector.classes) if settings.detector.classes else None
+        # The operator's object-type selection as given (None => all), reported
+        # by labels(); detections are filtered on its expansion, in which
+        # "vessel" also admits the vessel subtypes (boat, ship, ...).
+        self._selected_labels: Optional[List[str]] = (
+            sorted(set(settings.detector.classes)) if settings.detector.classes else None
         )
+        self._allowed_labels: Optional[frozenset] = expand_labels(settings.detector.classes)
         self._min_target_range_m: float = settings.detector.min_target_range_m
         self._max_det: int = settings.detector.max_det
 
@@ -789,19 +827,21 @@ class DeepStreamPipeline:
                 st.min_target_range_m = value
 
     def set_labels(self, labels: Optional[list]) -> None:
-        fs = frozenset(labels) if labels else None
+        """Restrict surfaced detections to these canonical labels; empty or None
+        means "all". "vessel" also admits the vessel subtypes (expand_labels)."""
+        fs = expand_labels(labels)
+        selected = sorted(set(labels)) if labels else None
         with self._lock:
+            self._selected_labels = selected
             self._allowed_labels = fs
             for st in self._states.values():
                 st.allowed_labels = fs
 
     def labels(self) -> Optional[list]:
+        """The operator's selection as set (None => all), not its expansion."""
         with self._lock:
-            vals = {st.allowed_labels for st in self._states.values()}
-        if len(vals) != 1:
-            return None
-        only = next(iter(vals))
-        return None if only is None else sorted(only)
+            selected = self._selected_labels
+        return None if selected is None else list(selected)
 
     def set_max_targets(self, value: int) -> None:
         with self._lock:
@@ -1102,6 +1142,11 @@ class DeepStreamPipeline:
             raise FileNotFoundError(
                 f"nvinfer config for model {model!r} not found at {pgie_cfg}."
             )
+        stale = stale_engine_error(
+            Path(pgie_cfg), os.environ.get("VISION_DS_STALE_ENGINES", "")
+        )
+        if stale:
+            raise RuntimeError(f"detector.model={model!r} not started: {stale}")
         tracker_cfg = _tracker_cfg_path()
 
         def make(factory: str, name: str, **props):

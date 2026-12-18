@@ -1,0 +1,70 @@
+{
+ "coco=yolo11n.pt": {
+  "abo/vessel": {
+   "n_gt": 4644,
+   "ap50": 0.2453935542216378,
+   "precision": 0.36079281511303807,
+   "recall": 0.2508613264427218,
+   "small_recall": 0.12254901960784313,
+   "type_acc": null
+  },
+  "abo/buoy": {
+   "n_gt": 371,
+   "ap50": 0.0,
+   "precision": null,
+   "recall": 0.0,
+   "small_recall": 0.0,
+   "type_acc": null
+  },
+  "coco/person": {
+   "n_gt": 1106,
+   "ap50": 0.8009330772125466,
+   "precision": 0.8968944099378882,
+   "recall": 0.6528028933092225,
+   "small_recall": 0.3210227272727273,
+   "type_acc": null
+  },
+  "coco/vessel": {
+   "n_gt": 141,
+   "ap50": 0.4247378522599024,
+   "precision": 0.72,
+   "recall": 0.2553191489361702,
+   "small_recall": 0.08,
+   "type_acc": null
+  }
+ },
+ "archipelago=/home/kgustafs/git/vision-ai/training/_archipelago/runs/archipelago/weights/best.pt": {
+  "abo/vessel": {
+   "n_gt": 4644,
+   "ap50": 0.7634904922244665,
+   "precision": 0.733318890814558,
+   "recall": 0.7288975021533161,
+   "small_recall": 0.5718954248366013,
+   "type_acc": 0.9568685376661743
+  },
+  "abo/buoy": {
+   "n_gt": 371,
+   "ap50": 0.7285051743957576,
+   "precision": 0.7744107744107744,
+   "recall": 0.6199460916442049,
+   "small_recall": 0.5627240143369175,
+   "type_acc": null
+  },
+  "coco/person": {
+   "n_gt": 1106,
+   "ap50": 0.7357067454586143,
+   "precision": 0.8296568627450981,
+   "recall": 0.6121157323688969,
+   "small_recall": 0.29829545454545453,
+   "type_acc": null
+  },
+  "coco/vessel": {
+   "n_gt": 141,
+   "ap50": 0.4173307770498792,
+   "precision": 0.71875,
+   "recall": 0.3262411347517731,
+   "small_recall": 0.14,
+   "type_acc": null
+  }
+ }
+}

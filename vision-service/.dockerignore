@@ -31,7 +31,26 @@ samples/*.mov
 models/*.engine
 deepstream/*.engine
 
-# NB: model weights (models/*.pt) and the deepstream-yolo ONNX (deepstream/*.onnx)
+# Archipelago model weights: never baked into an image. They are AGPL-3.0
+# (Ultralytics), and a user may write a privately trained, non-redistributable
+# model (e.g. one trained on LaRS) to these paths. They are user-managed: the
+# operator copies them into the deepstream volume / models dir (or the source
+# build bind-mounts them), and because the image carries no copy, the release
+# entrypoint's refresh from the image (VISION_DS_SYNC_FROM_IMAGE) never
+# overwrites the user's file. pgie_archipelago.txt and its labels stay in.
+deepstream/archipelago.onnx
+deepstream/archipelago*.onnx
+models/archipelago*.pt
+# export's staging copy (.archipelago.exporting.onnx) and any other hidden model
+# file: never in an image, even if an export was interrupted or runs alongside.
+deepstream/.*.onnx
+models/.*.pt
+# a volume's engine records and export's lock files are per machine
+deepstream/.*.sha256
+deepstream/.*.export-lock
+models/.*.export-lock
+
+# NB: other model weights (models/*.pt) and the deepstream-yolo ONNX (deepstream/*.onnx)
 # are intentionally NOT excluded — they are required build inputs for offline /
 # alternative-model DeepStream builds (see Dockerfile.deepstream and
 # scripts/download_forward_watch.py).

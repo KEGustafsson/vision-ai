@@ -46,6 +46,9 @@ geometry:
     sailboat: 3.5
     speedboat: 2.5
     warship: 18.0
+    # archipelago model: ABOships "ship" covers ferries, passenger, cargo and
+    # cruise ships; a typical archipelago ferry / waterbus beam.
+    ship: 10.0
 
 server:
   host: 0.0.0.0

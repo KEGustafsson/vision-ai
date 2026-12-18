@@ -1,0 +1,25 @@
+{
+ "bands": {
+  "hi": 0.6,
+  "lo": 0.25,
+  "match_iou": 0.5,
+  "novel_iou": 0.3,
+  "subtype_conf": 0.4,
+  "protect": 0.1
+ },
+ "coco_teacher": "yolo11x.pt",
+ "abo_teacher": "/home/kgustafs/git/vision-ai/training/_archipelago/runs/teacher/weights/best.pt",
+ "images": 14042,
+ "images_painted": 8695,
+ "changes": {
+  "added person": 2297,
+  "painted out": 29202,
+  "ignore skipped (covers a label)": 7538,
+  "added boat": 151,
+  "added sailboat": 296,
+  "added ship": 330,
+  "added buoy": 71,
+  "coco boat \u2192 ship": 287,
+  "coco boat \u2192 sailboat": 255
+ }
+}

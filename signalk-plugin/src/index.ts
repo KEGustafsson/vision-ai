@@ -30,6 +30,7 @@ import { HostInfo, readHostInfo } from './hostInfo';
 import { Plugin, ServerApp } from './skapp';
 import { DetectionEvent, EnrichedTarget, LatLon } from './types';
 import { isNight } from './geo';
+import { expandLabels, labelAllowed, unproducibleLabels } from './labels';
 
 export = function (app: ServerApp): Plugin {
   const pluginId = 'signalk-vision-ai';
@@ -178,6 +179,9 @@ export = function (app: ServerApp): Plugin {
     // would hold a departed track past its age-out.
     const seenAt = Math.min(evTs, nowMs);
     const own = readOwnShip(app, cfg.ownNavMaxAgeS, seenAt);
+    // "vessel" also admits boat/sailboat/ship/... — the same expansion the
+    // container filters on (labels.ts).
+    const allowed = expandLabels(cfg.detectClasses);
 
     // `targets` is optional in the wire contract (default empty list); guard so a
     // valid event that omits it can't throw in this per-frame hot path.
@@ -189,7 +193,7 @@ export = function (app: ServerApp): Plugin {
       // Re-gating on raw.confidence would drop exactly those stabilized tracks,
       // so they'd appear on the video overlay but never in the list. The
       // operator's minConfidence is enforced on the container (syncContainer).
-      if (cfg.detectClasses.length > 0 && !cfg.detectClasses.includes(raw.label)) continue;
+      if (!labelAllowed(allowed, raw.label)) continue;
       // NB: minimum-range filtering (minTargetRangeM) is done in the container
       // (pushed via syncContainer), so events already exclude too-close objects
       // from both the target list AND the annotated overlay.
@@ -218,9 +222,10 @@ export = function (app: ServerApp): Plugin {
   }
 
   function pruneLabelSelection(): void {
-    if (cfg.detectClasses.length === 0) return;
+    const allowed = expandLabels(cfg.detectClasses);
+    if (allowed === null) return;
     for (const [key, t] of targets) {
-      if (!cfg.detectClasses.includes(t.label)) targets.delete(key);
+      if (!labelAllowed(allowed, t.label)) targets.delete(key);
     }
   }
 
@@ -634,7 +639,8 @@ export = function (app: ServerApp): Plugin {
       return; // "all" — always valid
     }
 
-    const invalid = selected.filter((l) => !modelLabels.includes(l));
+    // "vessel" is producible by a model that emits only vessel subtypes (archipelago).
+    const invalid = unproducibleLabels(selected, modelLabels);
     if (invalid.length > 0) {
       const sig = `${info.model ?? 'unknown'}|${invalid.sort().join(',')}`;
       if (sig === lastMismatchSig) return;

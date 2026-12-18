@@ -271,11 +271,14 @@ class DetectorConfig(BaseModel):
     #                            (boat/buoy/kayak/sailboat/speedboat/vessel/warship);
     #                            NO person -> no man-overboard. Train on-box via
     #                            training/train_marine_surveillance.py.
+    #   "archipelago"         -> COCO + ABOships-PLUS YOLO11n, 5 classes
+    #                            (person/boat/sailboat/ship/buoy); keeps
+    #                            man-overboard. Train via training/train_archipelago.py.
     # See app/detector/classmap.py (MODEL_PGIE_CONFIG) for the registry.
     # Constrained to the known registry keys so a typo fails fast at config
     # load instead of silently falling back to the COCO class map and
     # mislabeling every detection at runtime.
-    model: Literal["coco", "forward-watch", "marine-surveillance"] = "coco"
+    model: Literal["coco", "forward-watch", "marine-surveillance", "archipelago"] = "coco"
     # ── NVIDIA Optical Flow Accelerator (OFA) — DeepStream backend only ──
     # Runs the Orin's dedicated optical-flow hardware block via the DeepStream
     # `nvof` element and reports one robust (median) global image-motion vector
@@ -403,12 +406,17 @@ def _apply_env(raw: dict) -> dict:
                 f"VISION_PORT must be an integer, got {env['VISION_PORT']!r}"
             )
     det = raw.setdefault("detector", {})
-    if "VISION_MODEL_PT" in env:
+    # The model variables are skipped when EMPTY, not only when unset: the
+    # compose files pass them as `${VAR:-}` so an operator can set them in .env,
+    # and an unset .env entry must leave a mounted YAML's detector.model /
+    # model_pt / model_engine in force rather than override it with "".
+    if env.get("VISION_MODEL_PT"):
         det["model_pt"] = env["VISION_MODEL_PT"]
-    if "VISION_MODEL_ENGINE" in env:
+    if env.get("VISION_MODEL_ENGINE"):
         det["model_engine"] = env["VISION_MODEL_ENGINE"]
-    # DeepStream model selector (coco | forward-watch); see DetectorConfig.model.
-    if "VISION_DETECTOR_MODEL" in env:
+    # Model selector (coco | forward-watch | marine-surveillance | archipelago);
+    # see DetectorConfig.model.
+    if env.get("VISION_DETECTOR_MODEL"):
         det["model"] = env["VISION_DETECTOR_MODEL"]
     # Per-camera URL overrides
     cams = {c["name"]: c for c in raw.get("cameras", [])}

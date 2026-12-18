@@ -1,0 +1,5 @@
+person
+boat
+sailboat
+ship
+buoy

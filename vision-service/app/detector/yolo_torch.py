@@ -16,14 +16,54 @@ Two execution paths:
 
 from __future__ import annotations
 
+import json
+import logging
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from ..camera.base import Frame
 from .base import Detector, RawTrack
-from .classmap import label_for_model
+from .classmap import label_for_model, model_class_mismatch
 from .tracker import VelocityTracker
+
+_log = logging.getLogger("vision")
+
+
+def engine_class_names(path: str) -> Optional[dict]:
+    """Class names an Ultralytics ``.engine`` export carries in its metadata
+    header (a 4-byte little-endian length, then JSON), read without TensorRT;
+    None if the file has no such header."""
+    try:
+        with open(path, "rb") as f:
+            n = int.from_bytes(f.read(4), byteorder="little")
+            if not 0 < n <= f.seek(0, 2) - 4:
+                return None
+            f.seek(4)
+            names = json.loads(f.read(n)).get("names")
+    except (OSError, ValueError, AttributeError):
+        return None
+    if isinstance(names, str):  # some versions store the dict's repr
+        import ast
+
+        try:
+            names = ast.literal_eval(names)
+        except (ValueError, SyntaxError):
+            return None
+    return names if isinstance(names, dict) else None
+
+
+def weights_class_names(model, weights: str) -> Optional[dict]:
+    """The loaded weights' own class names, where they can be read without
+    running inference: a torch module's, or an engine's metadata header."""
+    inner = getattr(model, "model", None)
+    if inner is not None and not isinstance(inner, (str, Path)):
+        names = getattr(inner, "names", None)
+        if names:
+            return dict(enumerate(names)) if isinstance(names, (list, tuple)) else names
+    if str(weights).endswith(".engine"):
+        return engine_class_names(weights)
+    return None
 
 
 def _resolve_tracker_cfg(cfg: str) -> str:
@@ -121,6 +161,16 @@ class YoloTorchDetector(Detector):
         # decoding with the wrong table mislabels every detection — a "ship"
         # read as "person" below the horizon becomes a phantom man-overboard.
         self._model_name = model_name
+        names = weights_class_names(self._model, weights)
+        problem = model_class_mismatch(model_name, names)
+        if problem:
+            # Refuse to start rather than serve detections decoded with the
+            # wrong table (silently missing vessels or phantom persons).
+            raise ValueError(f"{weights}: {problem}; set detector.model and the weights "
+                             "as a pair (docs/training-archipelago.md)")
+        if names is None:
+            _log.warning("%s: no class names to check against detector.model=%r",
+                        weights, model_name)
         self._device = device
         self._conf = confidence
         self._imgsz = imgsz

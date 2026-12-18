@@ -18,7 +18,13 @@ services:
     runtime: nvidia
     environment:
       VISION_MODE: jetson
-      VISION_MODEL_ENGINE: yolo11n.engine
+      # Detection model and its engine: coco/yolo11n.engine by default, or
+      # archipelago/archipelago.engine set in .env (docs/training-archipelago.md).
+      # Empty values leave the calibration YAML's choice of both, so a pair set
+      # there is never split; the service refuses an engine whose classes do
+      # not match the model.
+      VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
+      VISION_MODEL_ENGINE: ${VISION_MODEL_ENGINE:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL:?set VISION_CAMERA_AFT_URL in .env}
     volumes:
