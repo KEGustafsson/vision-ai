@@ -10,9 +10,10 @@ The model committed in this repository (v11) is a YOLO11s instead, about three
 times the GPU work per frame. Check that the board keeps up before relying on
 it; see [The committed model](#the-committed-model-v11).
 
-It is **not published**: you train it once (a few hours on a desktop GPU) with
-`training/train_archipelago.py`, then copy one file to the boat. It is off
-until you select it.
+It is **not in the published images**: you train it with
+`training/train_archipelago.py` (about half a day to a day on a 6 GB GPU; see
+[What you need](#what-you-need)), or take the committed v11 or v12 files, and
+copy one file to the boat. It is off until you select it.
 
 | Class | Canonical label | What it means to the rest of the system |
 |---|---|---|
@@ -35,10 +36,18 @@ until you select it.
 
 Which images are used is fixed by the **data recipe** in
 `training/archipelago_recipe/` (text, a few hundred KB, committed): the COCO
-selection, the ABOships-PLUS split lists, and both archives' checksums. Every
-run builds the same dataset. `fetch-coco --reselect` makes a new selection and
-writes it in the recipe's shape to `WORK/coco/coco_selection.json`; copy that
-file over the recipe's to adopt it.
+selection, the ABOships-PLUS split lists (published and by day), and both
+archives' checksums. Every run builds the same dataset from it.
+
+`fetch-coco --reselect` (or `--water-scenes`) makes a new COCO selection
+instead. It writes what was fetched to `WORK/coco/selection.json`, and
+`prepare` uses that file, not the recipe, whenever it exists. So after a
+reselection, a later `prepare` with the same `--work` keeps the new selection
+until `fetch-coco` runs again without `--reselect` (which writes the recipe's
+selection back; `all` always runs it first) or the file is deleted. The new
+selection is also written in the recipe's shape to
+`WORK/coco/coco_selection.json`; copy that over the recipe's file to adopt it
+for everyone.
 
 ## Why it is not a plain merge
 
@@ -97,11 +106,16 @@ All of this is plain Python in `training/archipelago_data.py`, tested in CI by
 
 ## What you need
 
-- An NVIDIA GPU with ≥ 8 GB for the training steps (a desktop RTX card: a few
-  hours in all). The Jetson can do it, slowly; a CPU cannot in useful time.
-  A free cloud GPU (Colab, Kaggle) works too.
-- ~25 GB of disk: the 8.1 GB ABOships-PLUS zip, ~7.5 GB of its images
-  extracted, ~1 GB of COCO, plus runs.
+- An NVIDIA GPU with 6 GB or more for the training steps. With less than
+  8 GB, add `--batch -1` (the largest batch that fits) to `all`, `teacher` and
+  `train`. Every model in this repository was trained that way on a 6 GB
+  laptop RTX 2060: about 11 hours for the defaults (teacher ~2 h, `harmonize`
+  ~3 h, training ~6 h) and about a day for the YOLO11s recipes. A faster
+  desktop card takes less. The Jetson can do it, slowly; a CPU cannot in
+  useful time. A free cloud GPU (Colab, Kaggle) works too.
+- ~30 GB of disk: the 8.1 GB ABOships-PLUS zip, ~7.5 GB of its images
+  extracted, 1–4 GB of COCO (more with more people pictures), ~6 GB per
+  prepared dataset, plus runs.
 - Python 3.10+ with `pip install ultralytics onnx onnxruntime onnxslim pyyaml`
   (or run inside `ultralytics/ultralytics:latest`).
 
@@ -123,7 +137,7 @@ step below. The steps one by one, for re-running a part or changing settings:
 ```bash
 python3 training/train_archipelago.py fetch-coco
 python3 training/train_archipelago.py prepare --abo ~/Downloads/ABOships-PLUS.zip
-python3 training/train_archipelago.py teacher --device 0
+python3 training/train_archipelago.py teacher --device 0 --epochs 60
 python3 training/train_archipelago.py harmonize --device 0 \
     --abo-teacher training/_archipelago/runs/teacher/weights/best.pt
 python3 training/train_archipelago.py train --device 0
@@ -133,6 +147,13 @@ python3 training/train_archipelago.py evaluate --device 0 \
     --model coco=yolo11n.pt \
     --model archipelago=training/_archipelago/runs/archipelago/weights/best.pt
 ```
+
+`teacher --epochs 60` is what `all` uses (`--teacher-epochs`); on its own,
+`teacher` defaults to the model's 150. The `export` line writes into
+`vision-service/` and so replaces the committed v11 files in your checkout
+(git shows them as changed); stop a service running from that checkout first
+(see [Use it](#use-it)), or leave `--out`/`--pt-out` off to keep the export in
+`WORK/export/`.
 
 `prepare` reads the zip directly and extracts only the images it uses, into a
 cache folder of that zip's own under `WORK/aboships-plus/` (a different zip
@@ -145,7 +166,8 @@ until every dataset prepared from it has been prepared again or deleted.
 again: `harmonize` starts from the labels `prepare` wrote, and `train` uses the
 labels on disk (harmonised once `harmonize` has run). `prepare`, `teacher`,
 `harmonize`, `train` and `evaluate` lock the dataset while they use it (an
-operating-system lock on `.dataset.lock` beside it; `all` holds it from the COCO
+operating-system lock on `.<folder>.lock` beside it, e.g. `.dataset.lock`;
+`all` holds it from the COCO
 selection to the evaluation report, so the model is trained and scored on one
 dataset): a second run refuses to start while one holds it, and the lock goes
 when a run ends, however it ends. `prepare` writes the new dataset into a
@@ -156,7 +178,9 @@ it leaves `.harmonize_incomplete` in the dataset, and `train` refuses the mixed
 dataset until `harmonize` has been run again to the end.
 
 `prepare` replaces only a dataset it wrote for that `--data` path (it carries
-`.prepared_for` naming it) and refuses an input or `--work` inside `--data`. A
+`.prepared_for` naming it). It refuses an input, `--work` or the SeaDronesSee
+crop folder (`WORK/seadronessee_crops/`) inside `--data`, and a `--data` inside
+`WORK/runs/`. A
 dataset prepared by an older version of this script has no mark: delete it, or
 add the mark as the error message shows. `teacher`, `train` and `export` also
 lock their run folder (`WORK/runs/<name>`), so runs with other datasets but the
@@ -192,14 +216,17 @@ python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --
 ```
 
 `--abo-split published` reproduces its scores; leave it out to train on the
-day split. `--reselect` picks the COCO pictures with the seed instead of taking the
-recipe's. The val/test pictures come out the same, so the test scores stay
-comparable. The optimizer and `--model` settings apply to the model only; the
+day split. `--reselect` picks the COCO pictures with the seed instead of taking
+the recipe's. With the default `--seed` and `--val-person-images`, the val/test
+pictures come out the same as the recipe's, so the test scores stay
+comparable. The new selection stays in use for later runs (see the data recipe
+above). The optimizer and `--model` settings apply to the model only; the
 ABOships teacher keeps the defaults.
 
-It is the only trial that matches or beats both `coco` and v1 in every
-measured area. The previous model, v10, has the same recipe on YOLO11n: it
-costs the same GPU as `coco` but finds fewer small, distant boats than v1.
+v11 and v12 (below) are the only trials that match or beat both `coco` and v1
+in every measured area. The previous model, v10, has the same recipe on
+YOLO11n: it costs the same GPU as `coco` but finds fewer small, distant boats
+than v1.
 
 YOLO11s is about three times the GPU work of YOLO11n per frame. On a slower
 board such as the Xavier NX, run it at 640. Export it with `export --imgsz 640`
@@ -328,7 +355,8 @@ docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 ```
 
 Replacing an archipelago model that already ran works the same way: stop the
-service, put the new ONNX over the old one, and start it with `up -d`.
+service, put the new ONNX over the old one, and start it with `up -d` (on a
+release install, `docker compose ... cp` it in as above).
 **Stop it first; never change an ONNX while the service runs.** At start-up
 the service records which ONNX each engine belongs to, and nvinfer then builds
 the engine from whatever file is there. A file that changes in between (a copy
@@ -346,7 +374,8 @@ file times: it removes an engine older than its ONNX and keeps one that is
 newer. A replacement ONNX copied with its original, older time would keep the
 old engine, and its hash would be recorded as if the engine were built from
 it. So when you replace an ONNX that has no `.<model>.onnx.sha256` beside it,
-remove its engine yourself before restarting (the commands below).
+also remove its engine while the service is stopped, before `up -d` (the
+commands below work on a stopped service too).
 
 If the check fails for a model, the service logs why and still starts any
 other model, but refuses to start that one until the cause is fixed:
@@ -371,7 +400,9 @@ the container (UID 10001). Where the files are depends on the install:
   and fix those with root, e.g.
   `sudo chown -R "$USER" vision-service/deepstream` before running the script
   again. Then remove `vision-service/deepstream/<model>.onnx_b*.engine` (with
-  `sudo` if it belongs to another user) and restart the service.
+  `sudo` if it belongs to another user) and restart the service
+  (`docker compose -f <compose-file> restart vision-service`, or `up -d` if
+  you stopped it).
 - **Release images** (a named volume): the host has no such folder and
   `fix_host_permissions.sh` does not reach the volume. Use a one-off root
   container on the same volume, then restart. Use the compose file of your
@@ -388,14 +419,18 @@ the container (UID 10001). Where the files are depends on the install:
   docker compose -f docker-compose.deepstream.yml restart vision-service
   ```
 
-  `chown` and `chmod` together make every file there readable and writable
-  for the container, an ONNX with no permissions at all included. To replace
-  the ONNX itself, copy it in with `docker compose ... cp` as above.
+  If you stopped the service (to replace the ONNX), start it with `up -d`
+  instead of `restart`. `chown` and `chmod` together make every file there
+  readable and writable for the container, an ONNX with no permissions at all
+  included. To replace the ONNX itself, copy it in with `docker compose ... cp`
+  as above.
 
 The first start builds the TensorRT engine (minutes). Export at the
-`detector.imgsz` the container uses (768; `export --imgsz`). Instead of `.env`
-you can set `detector.model: archipelago` in a mounted `config/deepstream.yaml`;
-an unset `VISION_DETECTOR_MODEL` leaves the YAML's choice.
+`detector.imgsz` the container uses (768 in `config/deepstream.yaml`; for 640,
+as on a Xavier NX, `export --imgsz 640` and set `detector.imgsz: 640` too).
+Instead of `.env` you can set `detector.model: archipelago` in a mounted
+`config/deepstream.yaml`; an unset `VISION_DETECTOR_MODEL` leaves the YAML's
+choice.
 
 **TensorRT** (`jetson`): put `archipelago.pt` in the models directory, build
 its engine there, and select both in `.env`. With the release
@@ -415,11 +450,15 @@ docker compose -f docker-compose.jetson.yml up -d
 ```
 
 (`--imgsz 640` is `detector.imgsz` in the jetson config; a model trained at 768
-runs fine at 640.)
+runs fine at 640.) To replace the model later, copy the new `.pt` in, build its
+engine again the same way, and run
+`docker compose -f docker-compose.jetson.yml restart vision-service`: `up -d`
+does not restart a container whose settings did not change.
 
 **CPU** (release `deploy/docker-compose.cpu.yml`): put `archipelago.pt` next to
-the compose file, uncomment its mount and set `VISION_DETECTOR_MODEL=archipelago`
-and `VISION_MODEL_PT=archipelago.pt` in `.env`.
+the compose file, uncomment its mount, set `VISION_DETECTOR_MODEL=archipelago`
+and `VISION_MODEL_PT=archipelago.pt` in `.env`, and run `up -d`. After
+replacing the file later, run `restart vision-service`.
 
 Switch back by restoring every detector setting you changed for it, wherever
 you changed it; the selector alone is not enough, since COCO decoding needs
