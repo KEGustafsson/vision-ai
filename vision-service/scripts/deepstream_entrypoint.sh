@@ -84,24 +84,51 @@ fi
 # are removed and nvinfer rebuilds them from the new file. Without a record
 # yet (the first start with this check), only engines older than their ONNX
 # are removed, so an engine built from the file already there is kept.
+#
+# A model whose ONNX cannot be hashed, or whose stale engine cannot be
+# removed, is not a reason to stop here: it may not be the selected one, and
+# an unused model must not keep the selected one from starting. It is named in
+# VISION_DS_STALE_ENGINES instead (its record left as it was, so the next
+# start tries again), and the pipeline refuses to start only if that model is
+# the selected one, rather than run an engine that may not match its ONNX.
+stale=""
 for onnx in "$ds_dir"/*.onnx; do
     [ -f "$onnx" ] || continue
     name=$(basename "$onnx")
     record="$ds_dir/.$name.sha256"
-    sum=$(sha256sum "$onnx" | cut -d' ' -f1)
+    if ! sum=$(sha256sum "$onnx"); then
+        echo "deepstream-entrypoint: cannot hash $name; its engine is not" \
+             "trusted this start" >&2
+        stale="$stale $name"
+        continue
+    fi
+    sum=${sum%% *}
     have=$(cat "$record" 2>/dev/null || true)
     [ "$have" = "$sum" ] && continue
+    kept=0
     for engine in "$ds_dir/$name"_b*.engine; do
         [ -e "$engine" ] || continue                 # an unmatched glob
         if [ -n "$have" ] || [ "$onnx" -nt "$engine" ]; then
-            rm -f "$engine"                          # set -e: never run a stale one
-            echo "deepstream-entrypoint: removed $(basename "$engine"): built" \
-                 "from another $name; nvinfer rebuilds it (minutes)"
+            if rm -f "$engine" && [ ! -e "$engine" ]; then
+                echo "deepstream-entrypoint: removed $(basename "$engine"): built" \
+                     "from another $name; nvinfer rebuilds it (minutes)"
+            else
+                echo "deepstream-entrypoint: cannot remove $(basename "$engine")," \
+                     "built from another $name; that model will not start until it" \
+                     "is removed" >&2
+                kept=1
+            fi
         fi
     done
+    if [ "$kept" = 1 ]; then
+        stale="$stale $name"
+        continue
+    fi
     if ! { printf '%s\n' "$sum" > "$record.tmp" && mv -f "$record.tmp" "$record"; }; then
         echo "deepstream-entrypoint: cannot record $record; the engine check" \
              "falls back to file times next start" >&2
     fi
 done
+VISION_DS_STALE_ENGINES=${stale# }
+export VISION_DS_STALE_ENGINES
 exec "$@"

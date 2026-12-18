@@ -1819,7 +1819,24 @@ def test_a_symlink_to_a_runs_checkpoint_is_that_run(tmp_path):
     link.parent.mkdir()
     link.symlink_to(ckpt)
     args = argparse.Namespace(work=tmp_path)
-    assert ta._managed_run(args, link) == "x"
+    assert ta._managed_runs(args, link) == ["x"]
+
+
+def test_a_symlinked_run_folder_holds_the_name_its_trainer_locks(tmp_path):
+    import train_archipelago as ta
+
+    real = tmp_path / "runs" / "y" / "weights" / "best.pt"
+    real.parent.mkdir(parents=True)
+    real.write_text("w")
+    (tmp_path / "runs" / "x").symlink_to(tmp_path / "runs" / "y")
+    args = argparse.Namespace(work=tmp_path)
+    # train --name x holds runs/.x.lock while writing into y, and train --name y
+    # holds .y.lock: an export by any of these paths must meet both
+    assert ta._managed_runs(args, tmp_path / "runs/x/weights/best.pt") == ["x", "y"]
+    link = tmp_path / "elsewhere.pt"
+    link.symlink_to(tmp_path / "runs/x/weights/best.pt")
+    assert ta._managed_runs(args, link) == ["x", "y"]
+    assert ta._managed_runs(args, real) == ["x", "y"]
 
 
 def test_runs_and_crops_stay_out_of_the_dataset(tmp_path, monkeypatch):
@@ -1852,8 +1869,8 @@ def test_export_of_a_named_runs_checkpoint_holds_that_run(tmp_path, monkeypatch)
     )
     ta.cmd_export(args)
     assert held == [True] and not ad._HELD
-    assert ta._managed_run(args, ckpt) == "other"
-    assert ta._managed_run(args, tmp_path / "elsewhere.pt") is None
+    assert ta._managed_runs(args, ckpt) == ["other"]
+    assert ta._managed_runs(args, tmp_path / "elsewhere.pt") == []
 
 
 def test_two_exports_to_one_place_take_turns(tmp_path, monkeypatch):

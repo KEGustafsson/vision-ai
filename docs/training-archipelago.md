@@ -285,6 +285,17 @@ out of the Docker build context): you copy it in. `archipelago.onnx` and
 `archipelago.pt` are your export, or the committed v11 files in
 `vision-service/deepstream/` and `vision-service/models/`.
 
+**Upgrade the Signal K plugin first.** Archipelago reports vessels as `boat`,
+`sailboat` and `ship`, not `vessel`. An older plugin, with its default
+object-type selection (person, vessel, buoy), drops all three before collision
+and dark-target alerting, even though the boxes still show on the container's
+video overlay. Install the plugin from the same release as the container (or
+newer) before selecting `archipelago`. A healthy container and a working
+overlay do not prove the switch worked. With a boat in view, confirm that
+`vision.<camera>.targetCount` in Signal K counts it, or that it appears in
+the plugin's target list, before relying on vessel alerts. Until both are
+upgraded, keep `coco` selected.
+
 **DeepStream** (Orin or Xavier), release images (`deploy/`
 `docker-compose.deepstream.yml` or `docker-compose.deepstream-xavier.yml`).
 Copy the ONNX into the `deepstream` volume and select it in the `.env` next to
@@ -320,7 +331,11 @@ new ONNX over the old one and restart the service. `up -d` alone does not
 restart a container whose settings did not change. On start, the service
 compares each ONNX with the one its cached TensorRT engine was built from
 (`.archipelago.onnx.sha256` beside it) and removes the engine if they differ,
-so the new model is what runs; never keep an old engine by hand.
+so the new model is what runs; never keep an old engine by hand. If it cannot
+hash an ONNX or remove an outdated engine (for example, the folder is not
+writable for the container), it logs the reason. It still starts any other
+model, but refuses to start that one until the engine is removed or
+`vision-service/scripts/fix_host_permissions.sh` has fixed the folder.
 
 The first start builds the TensorRT engine (minutes). Export at the
 `detector.imgsz` the container uses (768; `export --imgsz`). Instead of `.env`

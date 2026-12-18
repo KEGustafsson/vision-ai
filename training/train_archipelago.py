@@ -1034,13 +1034,30 @@ def _train_model(args, manifest: dict) -> None:
 
 
 # ── export ────────────────────────────────────────────────────────────────────
-def _managed_run(args, weights: Path) -> Optional[str]:
-    """The run name if ``weights`` is a checkpoint under WORK/runs/<run>/."""
-    runs = os.path.realpath(args.work / "runs")
-    path = os.path.realpath(weights)  # a symlink to a run's checkpoint is that checkpoint
-    if os.path.commonpath([runs, path]) != runs or path == runs:
-        return None
-    return Path(os.path.relpath(path, runs)).parts[0]
+def _managed_runs(args, weights: Path) -> List[str]:
+    """The runs whose checkpoint ``weights`` is: each WORK/runs/<run> it is
+    reached through. A symlink to the checkpoint file is followed; a run folder
+    that is itself a symlink (runs/x -> runs/y) names both x, the lock its
+    trainer holds, and y, the folder it lands in."""
+    path = os.path.abspath(weights)
+    for _ in range(40):  # follow links to the file itself, not its folders
+        if not os.path.islink(path):
+            break
+        path = os.path.join(os.path.dirname(path), os.readlink(path))
+        path = os.path.abspath(path)
+    found = set()
+    for runs, ckpt in (
+        (os.path.abspath(args.work / "runs"), path),
+        (os.path.realpath(args.work / "runs"), path),
+        (os.path.realpath(args.work / "runs"), os.path.realpath(path)),
+    ):
+        if os.path.commonpath([runs, ckpt]) == runs and ckpt != runs:
+            found.add(Path(os.path.relpath(ckpt, runs)).parts[0])
+    runs = args.work / "runs"
+    folders = {os.path.realpath(runs / r) for r in found}
+    if folders and runs.is_dir():  # and every other name for those folders
+        found.update(e.name for e in runs.iterdir() if os.path.realpath(e) in folders)
+    return sorted(found)
 
 
 EXPORT_LOCK = ".export-lock"  # beside each file export writes
@@ -1068,8 +1085,7 @@ def cmd_export(args) -> None:
             "must be three different files"
         )
     with contextlib.ExitStack() as held:
-        run = _managed_run(args, weights)
-        if run:  # a training run's own checkpoint: no run may replace it meanwhile
+        for run in _managed_runs(args, weights):  # no run may replace its checkpoint meanwhile
             held.enter_context(_run_lock(args, run, "export"))
         for d in sorted(dests):  # the files it publishes, through publication and rollback
             held.enter_context(_destination_lock(d, "export"))

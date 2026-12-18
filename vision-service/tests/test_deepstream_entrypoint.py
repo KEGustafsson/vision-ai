@@ -190,3 +190,66 @@ def test_without_a_record_an_engine_older_than_its_onnx_goes(tmp_path):
     _model(t["vol"], "v12\n", engine_first=True)  # the ONNX replaced after the build
     assert _run(t, sync=False).returncode == 0
     assert not (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+
+
+def _run_with(t: dict, tmp_path: Path, **tools: str) -> subprocess.CompletedProcess:
+    """Run with stand-ins for some commands (name -> sh body) first on PATH,
+    and report what the started process sees in VISION_DS_STALE_ENGINES."""
+    shims = tmp_path / "shims"
+    shims.mkdir(exist_ok=True)
+    for name, body in tools.items():
+        (shims / name).write_text("#!/bin/sh\n" + body + "\n")
+        (shims / name).chmod(0o755)
+    env = dict(os.environ)
+    env.pop("VISION_DS_SYNC_FROM_IMAGE", None)
+    env.update(
+        VISION_DS_DIR=str(t["vol"]),
+        VISION_DS_IMAGE_DIR=str(t["image"]),
+        VISION_DS_SEED=str(t["seed"]),
+        PATH=f"{shims}{os.pathsep}{env.get('PATH', '')}",
+    )
+    return subprocess.run(
+        ["sh", str(SCRIPT), "sh", "-c", 'echo "stale=[$VISION_DS_STALE_ENGINES]"'],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_an_engine_that_cannot_be_removed_names_its_model_and_starts(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "v11\n")
+    assert _run(t, sync=False).returncode == 0  # records v11's hash
+    record = (t["vol"] / ".archipelago.onnx.sha256").read_text()
+    (t["vol"] / "archipelago.onnx").write_text("v12\n")
+    # an rm that cannot delete engines (a folder the container may not write)
+    real_rm = shutil.which("rm")
+    r = _run_with(t, tmp_path, rm=f'case "$*" in *.engine*) exit 1;; esac; exec {real_rm} "$@"')
+    assert r.returncode == 0, r.stderr  # an unused model must not stop the start
+    assert "stale=[archipelago.onnx]" in r.stdout
+    assert "cannot remove archipelago.onnx_b2_gpu0_fp16.engine" in r.stderr
+    assert (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+    # the record still names v11, so the next start tries again
+    assert (t["vol"] / ".archipelago.onnx.sha256").read_text() == record
+    r = _run(t, sync=False)
+    assert r.returncode == 0 and "removed archipelago.onnx_b2_gpu0_fp16.engine" in r.stdout
+
+
+def test_an_onnx_that_cannot_be_hashed_names_its_model_and_keeps_everything(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "v12\n", engine_first=True)  # would go, were it checked
+    r = _run_with(t, tmp_path, sha256sum="echo 'sha256sum: read error' >&2; exit 1")
+    assert r.returncode == 0, r.stderr
+    assert "stale=[archipelago.onnx yolo11n_ds.onnx]" in r.stdout  # both, here
+    assert "cannot hash archipelago.onnx" in r.stderr
+    assert (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+    assert not (t["vol"] / ".archipelago.onnx.sha256").exists()
+
+
+def test_a_clean_start_names_no_model(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "v12\n")
+    r = _run_with(t, tmp_path)
+    assert r.returncode == 0, r.stderr
+    assert "stale=[]" in r.stdout

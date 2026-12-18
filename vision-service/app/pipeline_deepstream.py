@@ -201,6 +201,34 @@ _TRACKER_CFG_STOCK = Path(
 )
 
 
+def stale_engine_error(pgie_cfg: Path, stale: str) -> Optional[str]:
+    """Why the selected model must not start, or None.
+
+    ``stale`` is VISION_DS_STALE_ENGINES from the container entrypoint: the
+    ONNX files whose cached TensorRT engine it could not check or remove. nvinfer
+    would run such an engine even when it was built from another ONNX, i.e. a
+    different detector than the one selected, so that model fails closed. Other
+    models in the list do not matter: they are not running.
+    """
+    names = set(stale.split())
+    if not names:
+        return None
+    onnx = None
+    for line in Path(pgie_cfg).read_text().splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == "onnx-file":
+            onnx = Path(value.strip()).name
+    if onnx not in names:
+        return None
+    return (
+        f"the cached TensorRT engine for {onnx} may be built from another "
+        f"{onnx}, and the container could not check or remove it (see the "
+        "deepstream-entrypoint lines above in the log). Remove "
+        f"deepstream/{onnx}_b*.engine, or fix the folder's permissions with "
+        "vision-service/scripts/fix_host_permissions.sh, then restart."
+    )
+
+
 def _main_chain_links(mux, pgie, tracker, of_chain, dispconv, dispcaps, probeq,
                       demux) -> List[tuple]:
     """Element pairs to link for the batched chain, in order.
@@ -1109,6 +1137,11 @@ class DeepStreamPipeline:
             raise FileNotFoundError(
                 f"nvinfer config for model {model!r} not found at {pgie_cfg}."
             )
+        stale = stale_engine_error(
+            Path(pgie_cfg), os.environ.get("VISION_DS_STALE_ENGINES", "")
+        )
+        if stale:
+            raise RuntimeError(f"detector.model={model!r} not started: {stale}")
         tracker_cfg = _tracker_cfg_path()
 
         def make(factory: str, name: str, **props):

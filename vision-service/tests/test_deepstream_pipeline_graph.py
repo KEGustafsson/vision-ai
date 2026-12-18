@@ -612,3 +612,25 @@ def test_a_detection_toggle_is_not_a_fault(monkeypatch):
 
     assert exits == [], "a /control toggle was counted as a fault"
     assert waits == [] and p._restart_count == 0
+
+
+def test_a_stale_engine_stops_only_the_selected_model(tmp_path):
+    cfg = tmp_path / "pgie_archipelago.txt"
+    cfg.write_text("[property]\n# onnx-file=old.onnx\nonnx-file=archipelago.onnx\n")
+    assert ds.stale_engine_error(cfg, "") is None
+    assert ds.stale_engine_error(cfg, "yolo11n_ds.onnx forward-watch.onnx") is None
+    err = ds.stale_engine_error(cfg, "yolo11n_ds.onnx archipelago.onnx")
+    assert err and "archipelago.onnx_b*.engine" in err
+
+
+def test_every_shipped_pgie_config_names_its_onnx():
+    # stale_engine_error finds the model by onnx-file: each config must have one
+    for name in ds.MODEL_PGIE_CONFIG.values():
+        cfg = ds._DEEPSTREAM_DIR / name
+        onnx = [
+            ln.split("=", 1)[1].strip()
+            for ln in cfg.read_text().splitlines()
+            if ln.split("=", 1)[0].strip() == "onnx-file"
+        ]
+        assert len(onnx) == 1, name
+        assert ds.stale_engine_error(cfg, onnx[0]) is not None
