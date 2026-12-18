@@ -106,8 +106,9 @@ deepstream volume by hand, as below. The steps are written for the Xavier NX
 (JetPack 5); on an Orin (JetPack 6, e.g. an Orin Nano Super) use
 `docker-compose.deepstream.yml` instead of `docker-compose.deepstream-xavier.yml`.
 
-**First upgrade the Signal K plugin** to the release of the container or newer.
-The model reports vessels as `boat`, `sailboat` and `ship`; an older plugin
+**First upgrade the Signal K plugin** to 0.2.0 or newer (the release of the
+container or newer). The model reports vessels as `boat`, `sailboat` and
+`ship`; a plugin older than 0.2.0
 with its default object types (person, vessel, buoy) drops them all before
 collision and dark-target alerting, while the video overlay still shows them.
 See [Use it](../../../docs/training-archipelago.md#use-it).
