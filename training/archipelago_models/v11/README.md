@@ -142,9 +142,10 @@ $C up -d
 $C logs -f vision-service       # the first start builds the TensorRT engine (minutes)
 ```
 
-Once it runs, put a boat in view and check that the plugin counts it:
-`vision.<camera>.targetCount` in Signal K, or the plugin's target list. A
-working overlay alone does not show that vessel alerts work.
+Once it runs, put a boat in view and find that boat in the plugin's target
+list (the Vision-AI webapp, or `GET /plugins/signalk-vision-ai/targets`). A
+working overlay does not show that vessel alerts work, and neither does
+`vision.<camera>.targetCount`: it counts every target, a buoy too.
 
 ### Check it keeps up
 

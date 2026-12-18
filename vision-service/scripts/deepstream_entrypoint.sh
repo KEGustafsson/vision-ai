@@ -103,12 +103,19 @@ for onnx in "$ds_dir"/*.onnx; do
         continue
     fi
     sum=${sum%% *}
-    have=$(cat "$record" 2>/dev/null || true)
-    [ "$have" = "$sum" ] && continue
+    # A record that is there but cannot be read (or is empty) counts as an
+    # older record, never as none: it may name another ONNX.
+    prior=0
+    have=""
+    if [ -e "$record" ] || [ -L "$record" ]; then
+        prior=1
+        have=$(cat "$record" 2>/dev/null) || have=""
+    fi
+    [ -n "$have" ] && [ "$have" = "$sum" ] && continue
     kept=0
     for engine in "$ds_dir/$name"_b*.engine; do
         [ -e "$engine" ] || continue                 # an unmatched glob
-        if [ -n "$have" ] || [ "$onnx" -nt "$engine" ]; then
+        if [ "$prior" = 1 ] || [ "$onnx" -nt "$engine" ]; then
             if rm -f "$engine" && [ ! -e "$engine" ]; then
                 echo "deepstream-entrypoint: removed $(basename "$engine"): built" \
                      "from another $name; nvinfer rebuilds it (minutes)"
@@ -133,7 +140,7 @@ for onnx in "$ds_dir"/*.onnx; do
     # with a working engine) keeps its model running.
     rm -f "$record.tmp" 2>/dev/null || true
     if ! { printf '%s\n' "$sum" > "$record.tmp" && mv -f "$record.tmp" "$record"; }; then
-        if [ -n "$have" ]; then
+        if [ "$prior" = 1 ]; then
             echo "deepstream-entrypoint: cannot record $record, which still names" \
                  "another $name; $name will not start until it can" >&2
             stale="$stale $name"

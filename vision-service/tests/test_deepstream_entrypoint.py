@@ -287,3 +287,16 @@ def test_no_record_and_a_folder_it_cannot_write_keeps_a_working_engine(tmp_path)
     assert "stays on file times" in r.stderr
     assert (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
     assert not (t["vol"] / ".archipelago.onnx.sha256").exists()
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads any file")
+def test_an_unreadable_record_counts_as_an_older_one(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "B\n")  # the engine is newer than its ONNX: kept were there no record
+    record = t["vol"] / ".archipelago.onnx.sha256"
+    record.write_text("hash of another archipelago.onnx\n")
+    record.chmod(0)
+    r = _run(t, sync=False)
+    assert r.returncode == 0, r.stderr
+    assert not (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+    assert len(record.read_text().strip()) == 64  # replaced by this ONNX's hash

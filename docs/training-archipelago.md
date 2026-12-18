@@ -318,10 +318,11 @@ object-type selection (person, vessel, buoy), drops all three before collision
 and dark-target alerting, even though the boxes still show on the container's
 video overlay. Install the plugin from the same release as the container (or
 newer) before selecting `archipelago`. A healthy container and a working
-overlay do not prove the switch worked. With a boat in view, confirm that
-`vision.<camera>.targetCount` in Signal K counts it, or that it appears in
-the plugin's target list, before relying on vessel alerts. Until both are
-upgraded, keep `coco` selected.
+overlay do not prove the switch worked, and neither does
+`vision.<camera>.targetCount` (it counts every target, a buoy too). With a
+boat in view, find that boat in the plugin's target list (the Vision-AI
+webapp, or `GET /plugins/signalk-vision-ai/targets`) before relying on vessel
+alerts. Until both are upgraded, keep `coco` selected.
 
 **DeepStream** (Orin or Xavier), release images (`deploy/`
 `docker-compose.deepstream.yml` or `docker-compose.deepstream-xavier.yml`).
@@ -461,9 +462,12 @@ engine again the same way, and run
 does not restart a container whose settings did not change.
 
 **CPU** (release `deploy/docker-compose.cpu.yml`): put `archipelago.pt` next to
-the compose file, uncomment its mount, set `VISION_DETECTOR_MODEL=archipelago`
-and `VISION_MODEL_PT=archipelago.pt` in `.env`, and run `up -d`. After
-replacing the file later, run `up -d --force-recreate vision-service`: the
+the compose file. In the compose file, uncomment two lines: `volumes:` and the
+`./archipelago.pt` entry under it. Leave the `./config` entry commented unless
+you have copied the config folder out first, as the file's header describes.
+Set `VISION_DETECTOR_MODEL=archipelago` and `VISION_MODEL_PT=archipelago.pt`
+in `.env`, and run `up -d`. After replacing `archipelago.pt` later (the mount
+lines stay as they are), run `up -d --force-recreate vision-service`: the
 mount is of that one file, so the container must be recreated to see a file
 that was replaced rather than edited in place.
 
