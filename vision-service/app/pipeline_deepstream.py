@@ -225,8 +225,10 @@ def stale_engine_error(pgie_cfg: Path, stale: str) -> Optional[str]:
         f"{onnx}, and the container could not check or remove it (see the "
         "deepstream-entrypoint lines above in the log). If it says 'cannot "
         f"hash', make deepstream/{onnx} readable or copy in a good one again. "
-        f"If it says 'cannot remove', remove deepstream/{onnx}_b*.engine or fix "
-        "the folder with vision-service/scripts/fix_host_permissions.sh. Then "
+        f"If it says 'cannot remove', remove deepstream/{onnx}_b*.engine or make "
+        "the folder writable for UID 10001: on a source build with "
+        "vision-service/scripts/fix_host_permissions.sh, on a release image in "
+        "the deepstream volume (docs/training-archipelago.md shows how). Then "
         "restart."
     )
 
