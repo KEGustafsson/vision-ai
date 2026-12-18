@@ -304,11 +304,11 @@ the compose file:
 ```bash
 # create (without starting) the container if there is none yet, e.g. after `down -v`
 docker compose -f docker-compose.deepstream.yml create vision-service
+docker compose -f docker-compose.deepstream.yml stop vision-service  # see below
 docker compose -f docker-compose.deepstream.yml cp \
   archipelago.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
 echo "VISION_DETECTOR_MODEL=archipelago" >> .env
-docker compose -f docker-compose.deepstream.yml up -d
-docker compose -f docker-compose.deepstream.yml restart vision-service  # if already selected
+docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 ```
 
 An image update refreshes the volume only with files the image ships, so your
@@ -317,18 +317,25 @@ An image update refreshes the volume only with files the image ships, so your
 Source build (repository-root `docker-compose.deepstream.yml` or
 `docker-compose.deepstream.xavier.yml`): those bind-mount
 `vision-service/deepstream/`, so the file only has to be there (export with
-`--out vision-service/deepstream/archipelago.onnx`). Select it in the
-repository-root `.env`:
+`--out vision-service/deepstream/archipelago.onnx`). Stop the service before
+the file is written there, then select it in the repository-root `.env`:
 
 ```bash
+docker compose -f docker-compose.deepstream.yml stop vision-service  # see below
+# export or copy archipelago.onnx into vision-service/deepstream/ now
 echo "VISION_DETECTOR_MODEL=archipelago" >> .env
-docker compose -f docker-compose.deepstream.yml up -d
-docker compose -f docker-compose.deepstream.yml restart vision-service  # if already selected
+docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 ```
 
-Replacing an archipelago model that already ran works the same way: copy the
-new ONNX over the old one and restart the service. `up -d` alone does not
-restart a container whose settings did not change. On start, the service
+Replacing an archipelago model that already ran works the same way: stop the
+service, put the new ONNX over the old one, and start it with `up -d`.
+**Stop it first; never change an ONNX while the service runs.** At start-up
+the service records which ONNX each engine belongs to, and nvinfer then builds
+the engine from whatever file is there. A file that changes in between (a copy
+still running, or a restart policy bringing the service up meanwhile) would
+get an engine recorded under the old file's hash; that old file, copied back
+later, would then run the new model's engine. `stop` keeps the container
+stopped until `up -d`, whatever its restart policy. On start, the service
 compares each ONNX with the one its cached TensorRT engine was built from
 (`.archipelago.onnx.sha256` beside it) and removes the engine if they differ,
 so the new model is what runs; never keep an old engine by hand.
@@ -355,11 +362,16 @@ other model, but refuses to start that one until the cause is fixed:
 For the last two, remove the model's engine and make the folder writable for
 the container (UID 10001). Where the files are depends on the install:
 
-- **Source build** (bind-mounted `vision-service/deepstream/`): remove
-  `vision-service/deepstream/<model>.onnx_b*.engine` on the host, and run
-  `vision-service/scripts/fix_host_permissions.sh`, which gives UID 10001
-  read and write access to the folder and its files (an unreadable ONNX
-  included). Then restart the service.
+- **Source build** (bind-mounted `vision-service/deepstream/`): run
+  `vision-service/scripts/fix_host_permissions.sh` as the folder's owner. It
+  gives UID 10001 read and write access to the folder and its files (an
+  unreadable ONNX included) through ACLs, but it skips, with only a warning,
+  anything its user does not own, so it cannot repair a folder or file
+  owned by root or another user. Check with `ls -la vision-service/deepstream/`
+  and fix those with root, e.g.
+  `sudo chown -R "$USER" vision-service/deepstream` before running the script
+  again. Then remove `vision-service/deepstream/<model>.onnx_b*.engine` (with
+  `sudo` if it belongs to another user) and restart the service.
 - **Release images** (a named volume): the host has no such folder and
   `fix_host_permissions.sh` does not reach the volume. Use a one-off root
   container on the same volume, then restart. Use the compose file of your

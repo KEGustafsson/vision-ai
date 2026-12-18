@@ -120,12 +120,15 @@ grep -n '^  imgsz:' config/deepstream.yaml     # expect: imgsz: 640
 #    In docker-compose.deepstream-xavier.yml, uncomment:
 #      - ./config:/opt/vision-service/config:ro
 
-# 2. Put the model in the deepstream volume as archipelago.onnx. Remove only the
-#    old archipelago engines: they are named archipelago.onnx_b2_gpu0_fp16.engine.
-$C exec vision-service sh -c 'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
+# 2. Stop the service (never change an ONNX while it runs), then put the model in
+#    the deepstream volume as archipelago.onnx. Remove only the old archipelago
+#    engines: they are named archipelago.onnx_b2_gpu0_fp16.engine.
+$C stop vision-service
+$C run --rm --no-deps --entrypoint sh vision-service -c \
+  'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
 $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
 
-# 3. Select it and restart.
+# 3. Select it and start it again.
 grep -q '^VISION_DETECTOR_MODEL=' .env \
   && sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env \
   || echo 'VISION_DETECTOR_MODEL=archipelago' >> .env

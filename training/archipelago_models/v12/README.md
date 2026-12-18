@@ -118,12 +118,14 @@ folder's `archipelago_640.onnx` and its checksum above. The model's name in the
 container stays `archipelago.onnx`, so step 2 is:
 
 ```bash
-$C exec vision-service sh -c 'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
+$C stop vision-service
+$C run --rm --no-deps --entrypoint sh vision-service -c \
+  'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
 $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
 ```
 
 To switch between v11 and v12 later, repeat step 2 with the other file and run
-`$C restart vision-service`. Removing the old engine makes the container build a
+`$C up -d`. Removing the old engine makes the container build a
 new one for the copied model (this takes minutes). Checking it keeps up and
 rolling back are as for v11.
 
