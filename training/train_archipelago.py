@@ -556,6 +556,35 @@ def _read_sds(args) -> List[ad.ImageRecord]:
     return out
 
 
+def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
+    """Write the dataset beside ``--data``, then swap it in (the caller holds the lock).
+
+    A run stopped while writing leaves the old dataset as it was; only the swap
+    itself (two renames) leaves --data missing for a moment.
+    """
+    data = args.data.absolute()
+    if data.exists() and not (data / "manifest.json").is_file() and any(data.iterdir()):
+        raise SystemExit(
+            f"--data {args.data} is not empty and not a dataset prepare "
+            "wrote; refusing to overwrite it"
+        )
+    staging = data.with_name(f".{data.name}.preparing")
+    old = data.with_name(f".{data.name}.old")
+    for leftover in (staging, old):  # a stopped prepare's; ours while we hold the lock
+        if leftover.exists():
+            shutil.rmtree(leftover)
+    manifest = ad.write_dataset(
+        records, staging, copy=args.copy, meta={"abo_split": getattr(args, "abo_split", "day")}
+    )
+    if data.exists():
+        data.rename(old)
+    staging.rename(data)
+    ad.write_data_yaml(data, train="images/train")  # its path names the final folder
+    if old.exists():
+        shutil.rmtree(old)
+    return manifest
+
+
 def cmd_prepare(args) -> None:
     print(f"reading ABOships-PLUS from {args.abo}")
     abo = _read_abo(args)
@@ -590,16 +619,8 @@ def cmd_prepare(args) -> None:
             f"  took the real size from the file for {fixed} images whose annotation "
             "stated another (ABOships-PLUS states box-sized image sizes)"
         )
-    if args.data.exists():
-        if not (args.data / "manifest.json").is_file() and any(args.data.iterdir()):
-            raise SystemExit(
-                f"--data {args.data} is not empty and not a dataset prepare "
-                "wrote; refusing to overwrite it"
-            )
-        shutil.rmtree(args.data)
-    manifest = ad.write_dataset(
-        records, args.data, copy=args.copy, meta={"abo_split": getattr(args, "abo_split", "day")}
-    )
+    with ad.dataset_lock(args.data, "prepare"):
+        manifest = _replace_dataset(records, args)
     print(f"\nwrote {args.data}  ({len(manifest['images'])} images)")
     print(_table(ad.class_counts(manifest["images"])))
     no_person = all(e["source"] != "coco" for e in manifest["images"])
@@ -676,14 +697,12 @@ def _train_kwargs(args, run_name: str) -> dict:
 
 
 def cmd_teacher(args) -> None:
-    manifest = ad.load_manifest(args.data)
-    token = ad.claim_dataset(args.data, "teacher")
-    ad.restore(args.data, manifest)  # train on ABOships' own labels, not harmonised ones
-    token = ad.settle_dataset(args.data, token)
-    try:
+    with ad.dataset_lock(args.data, "teacher"):
+        manifest = ad.load_manifest(args.data)
+        ad.mark_writing(args.data, "teacher")
+        ad.restore(args.data, manifest)  # train on ABOships' own labels, not harmonised ones
+        ad.mark_done(args.data)
         _train_teacher(args, manifest)
-    finally:
-        ad.release_dataset(args.data, token)
 
 
 def _train_teacher(args, manifest: dict) -> None:
@@ -744,13 +763,18 @@ def _predict(model, paths: List[str], cls_map: Dict[int, int], args) -> Dict[str
 
 
 def cmd_harmonize(args) -> None:
+    with ad.dataset_lock(args.data, "harmonize"):
+        _harmonize(args)
+
+
+def _harmonize(args) -> None:
     import cv2
 
     manifest = ad.load_manifest(args.data)
     # Labels and images are rewritten in place from here on: until the report
     # is written, the dataset is neither prepare's nor a finished harmonize's.
     # The mark stays if this run stops early, so train refuses the mixed dataset.
-    token = ad.claim_dataset(args.data, "harmonize")
+    ad.mark_writing(args.data, "harmonize")
     ad.restore(args.data, manifest)
     entries = [e for e in manifest["images"] if e["split"] in ("train", "val")]
     paths = [str(ad.image_file(args.data, e)) for e in entries]
@@ -807,27 +831,24 @@ def cmd_harmonize(args) -> None:
         "changes": totals,
     }
     (args.data / "harmonize_report.json").write_text(json.dumps(report, indent=1))
-    ad.release_dataset(args.data, token)
+    ad.mark_done(args.data)
     print(json.dumps(report, indent=1))
 
 
 def cmd_train(args) -> None:
     _check_distill(args)
-    ad.check_trainable(args.data)
-    if not (args.data / "harmonize_report.json").is_file():
-        print(
-            f"note: {args.data} is not harmonised (no harmonize_report.json; teacher's "
-            "restore undoes it): training on the labels as prepare wrote them"
-        )
-    manifest = ad.load_manifest(args.data)
-    token = ad.claim_dataset(args.data, "train")
-    try:
-        _train_model(args, manifest, token)
-    finally:
-        ad.release_dataset(args.data, token)
+    with ad.dataset_lock(args.data, "train"):
+        ad.check_trainable(args.data)
+        if not (args.data / "harmonize_report.json").is_file():
+            print(
+                f"note: {args.data} is not harmonised (no harmonize_report.json; teacher's "
+                "restore undoes it): training on the labels as prepare wrote them"
+            )
+        _train_model(args, ad.load_manifest(args.data))
 
 
-def _train_model(args, manifest: dict, token: str) -> None:
+def _train_model(args, manifest: dict) -> None:
+    ad.mark_writing(args.data, "train")
     ad.clear_repeats(args.data)
     train = [e for e in manifest["images"] if e["split"] == "train"]
     classes = {e["key"]: ad.label_classes(ad.label_file(args.data, e)) for e in train}
@@ -835,7 +856,7 @@ def _train_model(args, manifest: dict, token: str) -> None:
         ad.repeat_factors(classes, args.rfs_threshold, args.max_repeat), args.seed
     )
     added = ad.make_repeats(args.data, manifest, counts)
-    ad.settle_dataset(args.data, token)
+    ad.mark_done(args.data)
     print(f"repeat-factor sampling: {len(train)} training images + {added} repeats")
     _clear_caches(args.data)
     data_yaml = ad.write_data_yaml(args.data, train="images/train")
@@ -956,9 +977,7 @@ def cmd_evaluate(args) -> None:
     print(f"\nwrote {out}")
 
 
-def cmd_all(args) -> None:
-    _check_distill(args)
-    cmd_fetch_coco(args)
+def _all_dataset_steps(args) -> None:
     cmd_prepare(args)
     # --optimizer/--lr0/--freeze/--distill are for the model; the teacher keeps
     # the default training.
@@ -974,6 +993,13 @@ def cmd_all(args) -> None:
     args.abo_teacher = args.work / "runs" / "teacher" / "weights" / "best.pt"
     cmd_harmonize(args)
     cmd_train(args)
+
+
+def cmd_all(args) -> None:
+    _check_distill(args)
+    cmd_fetch_coco(args)
+    with ad.dataset_lock(args.data, "all"):  # held from prepare to the end of train
+        _all_dataset_steps(args)
     args.weights = None
     cmd_export(args)
     args.model = [

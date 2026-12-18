@@ -136,11 +136,15 @@ python3 training/train_archipelago.py evaluate --device 0 \
 
 `prepare` reads the zip directly and extracts only the images it uses.
 `harmonize` and `train` can be re-run with other settings without preparing
-again: each starts from the labels `prepare` wrote. `teacher`, `harmonize` and
-`train` mark the dataset while they use it (`.harmonize_incomplete`, with the
-step and its process id): a second run refuses to start while one is live, and
-if `teacher` or `harmonize` stops while rewriting labels or images, `train`
-refuses the mixed dataset until `harmonize` has been run again to the end.
+again: each starts from the labels `prepare` wrote. `prepare`, `teacher`,
+`harmonize` and `train` lock the dataset while they use it (an operating-system
+lock on `.dataset.lock` beside it; `all` holds it from `prepare` to the end of
+`train`): a second run refuses to start while one holds it, and the lock goes
+when a run ends, however it ends. `prepare` writes the new dataset beside the
+old one and swaps it in, so a stopped `prepare` leaves the old dataset as it
+was. If `teacher` or `harmonize` stops while rewriting labels or images, it
+leaves `.harmonize_incomplete` in the dataset, and `train` refuses the mixed
+dataset until `harmonize` has been run again to the end.
 `teacher` undoes harmonisation (it trains on ABOships' own labels), so run
 `harmonize` after it; `train` says so if the dataset is not harmonised.
 
@@ -317,7 +321,12 @@ runs fine at 640.)
 the compose file, uncomment its mount and set `VISION_DETECTOR_MODEL=archipelago`
 and `VISION_MODEL_PT=archipelago.pt` in `.env`.
 
-Switch back by removing the lines from `.env`.
+Switch back by removing the lines from `.env`. If you selected it in a mounted
+`config/deepstream.yaml` instead, set `detector.model: coco` there again (and
+undo any other detector setting you changed for it, such as `detector.imgsz`),
+or remove that mount, then restart. Do that before going back to an image older
+than this support: its configuration does not know `archipelago` and the
+service refuses to start rather than falling back to COCO.
 
 ## Licences
 

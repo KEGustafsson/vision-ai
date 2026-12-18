@@ -1315,57 +1315,59 @@ def test_a_coco_annotations_zip_that_is_not_the_official_one_is_refused(tmp_path
     assert (coco / "annotations/instances_val2017.json").is_file()
 
 
-# ── the dataset's in-use mark ──────────────────────────────────────────────────
-def _dead_pid():
-    pid = 999_999
-    while ad._pid_alive(pid):
-        pid -= 1
-    return pid
+# ── the dataset lock and its unfinished-rewrite marker ─────────────────────────
+def _try_lock_elsewhere(data):
+    """Try the lock from another process; returns its exit code and output."""
+    import subprocess
+
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import archipelago_data as ad\n"
+        "with ad.dataset_lock(sys.argv[2], 'harmonize'): print('got it')"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code, str(TRAINING), str(data)], capture_output=True, text=True
+    )
+    return r.returncode, r.stdout + r.stderr
 
 
-def _mark(data, step, pid, phase):
-    (data / ad.HARMONIZE_MARKER).write_text(f"{step} {pid} abc {phase}\n")
+def test_one_run_at_a_time_holds_the_dataset(tmp_path):
+    data = tmp_path / "ds"
+    with ad.dataset_lock(data, "teacher"):
+        with ad.dataset_lock(data, "train"):  # re-entrant within one process (all)
+            pass
+        assert str(ad.lock_path(data)) in ad._HELD  # the inner exit kept the outer hold
+        code, out = _try_lock_elsewhere(data)
+        assert code != 0 and "teacher (pid" in out and "is using this dataset" in out
+    code, out = _try_lock_elsewhere(data)  # released on exit
+    assert code == 0 and "got it" in out
+    assert ad.lock_path(data).parent == tmp_path  # beside the dataset, not in it
 
 
-def test_a_live_run_holds_the_dataset_and_a_dead_ones_mark_is_taken_over(tmp_path):
-    _mark(tmp_path, "harmonize", os.getppid(), "writing")  # a live, other process
-    with pytest.raises(SystemExit, match="is using this dataset"):
-        ad.claim_dataset(tmp_path, "teacher")
-    with pytest.raises(SystemExit, match="is using this dataset"):
-        ad.check_trainable(tmp_path)
-    _mark(tmp_path, "harmonize", _dead_pid(), "writing")
-    token = ad.claim_dataset(tmp_path, "harmonize")  # a stopped run's mark
-    assert ad.dataset_mark(tmp_path)[:2] == ("harmonize", os.getpid())
-    _mark(tmp_path, "teacher", _dead_pid(), "writing")  # another run's mark now
-    ad.release_dataset(tmp_path, token)
-    assert (tmp_path / ad.HARMONIZE_MARKER).exists()  # never removes another run's
+def test_rewrites_need_the_lock(tmp_path):
+    with pytest.raises(RuntimeError, match="without holding"):
+        ad.mark_writing(tmp_path, "harmonize")
+    with ad.dataset_lock(tmp_path, "harmonize"):
+        ad.mark_writing(tmp_path, "harmonize")
+        assert ad.dataset_mark(tmp_path) == "harmonize"
+        ad.mark_done(tmp_path)
+        assert ad.dataset_mark(tmp_path) is None
 
 
 def test_train_refuses_only_a_dataset_left_part_rewritten(tmp_path):
-    for step, phase, refused in (
-        ("harmonize", "writing", True),
-        ("teacher", "writing", True),  # stopped during restore
-        ("teacher", "reading", False),  # stopped while training: restore had finished
-        ("train", "writing", False),  # train redoes its own repeats
+    for text, refused in (
+        ("harmonize", True),
+        ("teacher", True),  # stopped during restore
+        ("train", False),  # train redoes its own repeats
+        ("teacher 123 abc writing", True),  # the previous "step pid id phase" format
+        ("teacher 123 abc reading", False),  # ... stopped after its rewrite had finished
+        ("harmonize started; rerun it before train", True),  # the first format
     ):
-        _mark(tmp_path, step, _dead_pid(), phase)
+        (tmp_path / ad.HARMONIZE_MARKER).write_text(text + "\n")
         if refused:
             with pytest.raises(SystemExit, match="did not finish"):
                 ad.check_trainable(tmp_path)
         else:
             ad.check_trainable(tmp_path)
-    (tmp_path / ad.HARMONIZE_MARKER).write_text("harmonize started; rerun it before train\n")
-    with pytest.raises(SystemExit, match="did not finish"):  # the older mark format
-        ad.check_trainable(tmp_path)
-
-
-def test_settle_then_release_removes_this_runs_mark(tmp_path):
-    token = ad.claim_dataset(tmp_path, "train")
-    assert ad.dataset_mark(tmp_path)[3] == "writing"
-    ad.settle_dataset(tmp_path, token)
-    assert ad.dataset_mark(tmp_path)[3] == "reading"
-    ad.release_dataset(tmp_path, token)  # the token from before settling still matches
-    assert ad.dataset_mark(tmp_path) is None
 
 
 def test_a_teacher_stopped_during_restore_leaves_a_dataset_train_refuses(tmp_path, monkeypatch):
@@ -1378,10 +1380,73 @@ def test_a_teacher_stopped_during_restore_leaves_a_dataset_train_refuses(tmp_pat
     monkeypatch.setattr(ad, "restore", boom)
     with pytest.raises(RuntimeError):
         ta.cmd_teacher(argparse.Namespace(data=tmp_path))
-    assert ad.dataset_mark(tmp_path)[0::3] == ("teacher", "writing")
-    monkeypatch.setattr(ad, "_pid_alive", lambda pid: False)  # as after the run ended
+    assert ad.dataset_mark(tmp_path) == "teacher"
+    assert not ad._HELD  # the lock went with the run
     with pytest.raises(SystemExit, match="did not finish"):
-        ad.check_trainable(tmp_path)
+        ta.cmd_train(argparse.Namespace(data=tmp_path))
+
+
+def _prepare_args(tmp_path, monkeypatch, data):
+    import train_archipelago as ta
+
+    rec = ad.ImageRecord("abo_a", "abo", tmp_path / "a.jpg", 10, 10, [])
+    rec.split, rec.group = "train", "a"
+    (tmp_path / "a.jpg").write_bytes(b"x")
+    monkeypatch.setattr(ta, "_read_abo", lambda a: [rec])
+    monkeypatch.setattr(ta, "_coco_records", lambda coco, keep=None, must_exist=True: {})
+    monkeypatch.setattr(ta, "COCO_SETS", [])
+    monkeypatch.setattr(ta, "COCO_RECIPE", tmp_path / "none.json")
+    monkeypatch.setattr(ta, "_select", lambda recs, a: {})
+    monkeypatch.setattr(ad, "fix_image_sizes", lambda recs: 0)
+    return ta, argparse.Namespace(
+        abo=tmp_path / "abo", coco=tmp_path / "coco", data=data, limit=0, seed=0, copy=False
+    )
+
+
+def test_a_stopped_prepare_keeps_the_old_dataset_and_a_held_one_is_refused(tmp_path, monkeypatch):
+    data = tmp_path / "ds"
+    ta, args = _prepare_args(tmp_path, monkeypatch, data)
+    ta.cmd_prepare(args)
+    old = (data / "manifest.json").read_text()
+    assert "path: " + str(data) in (data / "data.yaml").read_text()  # the final folder
+
+    real = ad.write_dataset
+
+    def stopped(records, out, **kw):
+        real(records, out, **kw)
+        raise KeyboardInterrupt  # files written, swap not reached
+
+    monkeypatch.setattr(ad, "write_dataset", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        ta.cmd_prepare(args)
+    assert (data / "manifest.json").read_text() == old
+    monkeypatch.setattr(ad, "write_dataset", real)
+    ta.cmd_prepare(args)  # the stopped run's staging folder is cleared, not refused
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".ds")) == [".ds.lock"]
+
+    import subprocess
+
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time; sys.path.insert(0, sys.argv[1]); import archipelago_data as ad\n"
+            "with ad.dataset_lock(sys.argv[2], 'train'):\n"
+            "    print('held', flush=True); time.sleep(30)",
+            str(TRAINING),
+            str(data),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with pytest.raises(SystemExit, match="train \\(pid .* is using this dataset"):
+            ta.cmd_prepare(args)
+        assert (data / "manifest.json").read_text() == old
+    finally:
+        holder.kill()
+        holder.wait()
 
 
 def test_restore_drops_the_harmonize_report(tmp_path):

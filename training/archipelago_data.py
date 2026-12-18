@@ -51,6 +51,7 @@ few dozen pixels in a 4K frame and would all but vanish if the frame were shrunk
 
 from __future__ import annotations
 
+import contextlib
 import filecmp
 import hashlib
 import json
@@ -59,10 +60,9 @@ import os
 import random
 import re
 import shutil
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple
 
 # ── the unified label space ────────────────────────────────────────────────────
 # MUST match _AP_LABEL in vision-service/app/detector/classmap.py and
@@ -997,80 +997,102 @@ def image_file(out: Path, entry: dict) -> Path:
 
 
 REPEAT_TAG = "__rep"
-# The dataset's in-use mark: "<step> <pid> <id> <phase>". A step that rewrites
-# labels or images in place (teacher's restore, harmonize, train's repeats)
-# holds it in phase "writing", then "reading" while it only reads. A run that
-# stopped while writing leaves a mixed dataset behind, and train refuses it.
+# Two things guard a dataset. The lock (``dataset_lock``) is an operating-system
+# file lock beside the dataset, held for as long as a step uses it, so two runs
+# never use one dataset at once; the system drops it when a run ends, however
+# it ends. The marker (``mark_writing``) records a rewrite in progress: a step
+# that rewrites labels or images in place (teacher's restore, harmonize,
+# train's repeats) writes it first and removes it when done, so a run that
+# stopped part way leaves it, and train refuses that mixed dataset.
 HARMONIZE_MARKER = ".harmonize_incomplete"
+_HELD: Dict[str, int] = {}  # lock path -> open file this process locks it with
 
 
-def _pid_alive(pid: int) -> bool:
+def lock_path(out: Path) -> Path:
+    """The dataset's lock file: beside it, so it outlives prepare replacing the dataset."""
+    out = Path(out).absolute()
+    return out.parent / f".{out.name}.lock"
+
+
+def _try_lock(fd: int) -> bool:
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:  # alive, owned by someone else
+        import fcntl
+    except ImportError:  # Windows
+        import msvcrt
+
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
         return True
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
     return True
 
 
-def dataset_mark(out: Path) -> Optional[Tuple[str, int, str, str]]:
-    """The dataset's in-use mark as (step, pid, id, phase), or None if there is none.
-    A mark in an older or unknown format reads as a stale "writing" mark."""
+@contextlib.contextmanager
+def dataset_lock(out: Path, step: str) -> Iterator[None]:
+    """Hold the dataset for ``step``; refuse at once if another run holds it.
+
+    Re-entrant within one process, so ``all`` can hold it across its steps.
+    """
+    path = lock_path(out)
+    if str(path) in _HELD:
+        yield
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    if not _try_lock(fd):
+        holder = os.read(fd, 200).decode(errors="replace").strip() or "another run"
+        os.close(fd)
+        raise SystemExit(f"{out}: {holder} is using this dataset; wait for it to finish")
+    os.ftruncate(fd, 0)
+    os.lseek(fd, 0, os.SEEK_SET)  # msvcrt locks the byte at the start of the file
+    os.write(fd, f"{step} (pid {os.getpid()})".encode())
+    _HELD[str(path)] = fd
+    try:
+        yield
+    finally:
+        del _HELD[str(path)]
+        os.close(fd)  # closing the file releases the lock
+
+
+def _need_lock(out: Path) -> None:
+    if str(lock_path(out)) not in _HELD:
+        raise RuntimeError(f"{out}: rewritten without holding dataset_lock")
+
+
+def dataset_mark(out: Path) -> Optional[str]:
+    """The step that left a rewrite unfinished, or None if there is none."""
     m = Path(out) / HARMONIZE_MARKER
     if not m.is_file():
         return None
     parts = m.read_text().split()
-    if len(parts) == 4 and parts[1].isdigit():
-        return parts[0], int(parts[1]), parts[2], parts[3]
-    return "harmonize", 0, "", "writing"
+    if len(parts) == 4 and parts[1].isdigit():  # the "step pid id phase" format
+        return None if parts[3] == "reading" else parts[0]
+    if len(parts) == 1:
+        return parts[0]
+    return "harmonize"  # the first format: free text written by harmonize
 
 
-def claim_dataset(out: Path, step: str) -> str:
-    """Mark the dataset as being rewritten by ``step`` and return this run's mark.
-
-    Refuses while another live process holds the mark, so two runs never
-    rewrite one dataset at once. A mark a dead run left behind is taken over:
-    each claiming step restores or rewrites what it needs before using it.
-    """
-    mark = dataset_mark(out)
-    if mark and mark[1] and mark[1] != os.getpid() and _pid_alive(mark[1]):
-        raise SystemExit(
-            f"{out}: {mark[0]} (pid {mark[1]}) is using this dataset; wait for it to finish"
-        )
-    token = f"{step} {os.getpid()} {uuid.uuid4().hex} writing"
-    (Path(out) / HARMONIZE_MARKER).write_text(token + "\n")
-    return token
+def mark_writing(out: Path, step: str) -> None:
+    """``step`` starts rewriting labels or images in place (needs the lock)."""
+    _need_lock(out)
+    (Path(out) / HARMONIZE_MARKER).write_text(step + "\n")
 
 
-def _ours(out: Path, token: str) -> bool:
-    mark = dataset_mark(out)
-    return bool(mark and mark[2] and mark[2] == token.split()[2])
-
-
-def settle_dataset(out: Path, token: str) -> str:
-    """This run has finished writing and now only reads: phase "reading"."""
-    token = token.rsplit(" ", 1)[0] + " reading"
-    if _ours(out, token):
-        (Path(out) / HARMONIZE_MARKER).write_text(token + "\n")
-    return token
-
-
-def release_dataset(out: Path, token: str) -> None:
-    """Remove this run's mark (never another run's)."""
-    if _ours(out, token):
-        (Path(out) / HARMONIZE_MARKER).unlink()
+def mark_done(out: Path) -> None:
+    """The rewrite finished: the dataset is whole again (needs the lock)."""
+    _need_lock(out)
+    (Path(out) / HARMONIZE_MARKER).unlink(missing_ok=True)
 
 
 def check_trainable(out: Path) -> None:
-    """Refuse a dataset another live run is using, or one a run left half-rewritten."""
-    mark = dataset_mark(out)
-    if not mark:
-        return
-    step, pid, _, phase = mark
-    if pid and pid != os.getpid() and _pid_alive(pid):
-        raise SystemExit(f"{out}: {step} (pid {pid}) is using this dataset; wait for it to finish")
-    if phase == "writing" and step != "train":  # train redoes its own repeats
+    """Refuse a dataset that teacher or harmonize left part rewritten."""
+    step = dataset_mark(out)
+    if step and step != "train":  # train redoes its own repeats
         raise SystemExit(
             f"{out}: {step} did not finish (it left {HARMONIZE_MARKER}), so labels and "
             "images are part rewritten; run harmonize again before train"
