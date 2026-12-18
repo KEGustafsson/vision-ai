@@ -106,6 +106,12 @@ deepstream volume by hand, as below. The steps are written for the Xavier NX
 (JetPack 5); on an Orin (JetPack 6, e.g. an Orin Nano Super) use
 `docker-compose.deepstream.yml` instead of `docker-compose.deepstream-xavier.yml`.
 
+**First upgrade the Signal K plugin** to the release of the container or newer.
+The model reports vessels as `boat`, `sailboat` and `ship`; an older plugin
+with its default object types (person, vessel, buoy) drops them all before
+collision and dark-target alerting, while the video overlay still shows them.
+See [Use it](../../../docs/training-archipelago.md#use-it).
+
 Copy `archipelago_640.onnx` to the folder on the boat that holds
 `docker-compose.deepstream-xavier.yml` and `.env`. Then run:
 
@@ -135,6 +141,10 @@ grep -q '^VISION_DETECTOR_MODEL=' .env \
 $C up -d
 $C logs -f vision-service       # the first start builds the TensorRT engine (minutes)
 ```
+
+Once it runs, put a boat in view and check that the plugin counts it:
+`vision.<camera>.targetCount` in Signal K, or the plugin's target list. A
+working overlay alone does not show that vessel alerts work.
 
 ### Check it keeps up
 

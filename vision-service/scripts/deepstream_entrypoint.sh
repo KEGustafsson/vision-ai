@@ -86,7 +86,7 @@ fi
 # are removed, so an engine built from the file already there is kept.
 #
 # A model whose ONNX cannot be hashed, whose stale engine cannot be removed,
-# or whose record cannot be written is not a reason to stop here: it may not be the selected one, and
+# or whose outdated record cannot be replaced is not a reason to stop here: it may not be the selected one, and
 # an unused model must not keep the selected one from starting. It is named in
 # VISION_DS_STALE_ENGINES instead (its record left as it was, so the next
 # start tries again), and the pipeline refuses to start only if that model is
@@ -126,13 +126,21 @@ for onnx in "$ds_dir"/*.onnx; do
     fi
     # An engine nvinfer builds now must be tied to THIS ONNX. A record left
     # naming the previous ONNX would let that one, copied back later, run this
-    # engine; no record would leave only file times. So a record that cannot
-    # be written stops this model too, like an engine that cannot be removed.
+    # engine, so an older record that cannot be replaced stops this model too,
+    # like an engine that cannot be removed. With no record at all there is
+    # nothing to misuse: the check stays on file times, as before records
+    # existed, and a folder the container cannot write (a read-only checkout
+    # with a working engine) keeps its model running.
     rm -f "$record.tmp" 2>/dev/null || true
     if ! { printf '%s\n' "$sum" > "$record.tmp" && mv -f "$record.tmp" "$record"; }; then
-        echo "deepstream-entrypoint: cannot record $record; $name will not" \
-             "start until it can" >&2
-        stale="$stale $name"
+        if [ -n "$have" ]; then
+            echo "deepstream-entrypoint: cannot record $record, which still names" \
+                 "another $name; $name will not start until it can" >&2
+            stale="$stale $name"
+        else
+            echo "deepstream-entrypoint: cannot record $record; the engine check" \
+                 "for $name stays on file times" >&2
+        fi
     fi
 done
 VISION_DS_STALE_ENGINES=${stale# }

@@ -273,3 +273,17 @@ def test_a_record_that_cannot_be_written_stops_that_model(tmp_path):
     assert "cannot record" in r.stderr
     r = _run_with(t, tmp_path, mv=f'exec {real_mv} "$@"')  # writable again
     assert "stale=[]" in r.stdout and record.read_text() != old
+
+
+def test_no_record_and_a_folder_it_cannot_write_keeps_a_working_engine(tmp_path):
+    # An existing install whose folder the container cannot write: there is no
+    # older record to misuse, so its engine keeps running on the file-time check
+    t = _tree(tmp_path)
+    _model(t["vol"], "A\n")  # the engine is newer than its ONNX: kept
+    real_mv = shutil.which("mv")
+    r = _run_with(t, tmp_path, mv=f'case "$*" in *.sha256*) exit 1;; esac; exec {real_mv} "$@"')
+    assert r.returncode == 0, r.stderr
+    assert "stale=[]" in r.stdout
+    assert "stays on file times" in r.stderr
+    assert (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+    assert not (t["vol"] / ".archipelago.onnx.sha256").exists()

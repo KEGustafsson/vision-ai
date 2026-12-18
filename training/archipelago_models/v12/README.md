@@ -114,7 +114,8 @@ runbook.
 ## On the boat (Xavier NX, at 640)
 
 Follow [v11's steps](../v11/README.md#on-the-boat-xavier-nx-at-640), with this
-folder's `archipelago_640.onnx` and its checksum above. The model's name in the
+folder's `archipelago_640.onnx` and its checksum above, including the Signal K
+plugin upgrade before and the vessel check after. The model's name in the
 container stays `archipelago.onnx`, so step 2 is:
 
 ```bash

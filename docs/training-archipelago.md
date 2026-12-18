@@ -384,9 +384,14 @@ other model, but refuses to start that one until the cause is fixed:
   for the container, or copy in a good ONNX again. Removing the engine does
   not help: the engine is checked against the ONNX.
 - **`cannot remove <engine>`**: an outdated engine could not be deleted.
-- **`cannot record <record>`**: the record could not be updated. An engine
-  built now would stay tied to the record's older ONNX, so that file, copied
-  back later, would run this one's engine.
+- **`cannot record <record>, which still names another <model>.onnx`**: an
+  older record could not be replaced. An engine built now would stay tied to
+  that older ONNX, so that file, copied back later, would run this one's
+  engine. (With no record at all, a record that cannot be written only gives
+  a warning, `the engine check for <model>.onnx stays on file times`: there is
+  nothing to misuse, and an install whose folder the container cannot write
+  keeps running. Replacing an ONNX there needs the engine removed by hand, as
+  above.)
 
 For the last two, remove the model's engine and make the folder writable for
 the container (UID 10001). Where the files are depends on the install:
@@ -458,7 +463,9 @@ does not restart a container whose settings did not change.
 **CPU** (release `deploy/docker-compose.cpu.yml`): put `archipelago.pt` next to
 the compose file, uncomment its mount, set `VISION_DETECTOR_MODEL=archipelago`
 and `VISION_MODEL_PT=archipelago.pt` in `.env`, and run `up -d`. After
-replacing the file later, run `restart vision-service`.
+replacing the file later, run `up -d --force-recreate vision-service`: the
+mount is of that one file, so the container must be recreated to see a file
+that was replaced rather than edited in place.
 
 Switch back by restoring every detector setting you changed for it, wherever
 you changed it; the selector alone is not enough, since COCO decoding needs
