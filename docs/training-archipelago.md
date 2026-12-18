@@ -331,11 +331,17 @@ new ONNX over the old one and restart the service. `up -d` alone does not
 restart a container whose settings did not change. On start, the service
 compares each ONNX with the one its cached TensorRT engine was built from
 (`.archipelago.onnx.sha256` beside it) and removes the engine if they differ,
-so the new model is what runs; never keep an old engine by hand. If it cannot
-hash an ONNX or remove an outdated engine (for example, the folder is not
-writable for the container), it logs the reason. It still starts any other
-model, but refuses to start that one until the engine is removed or
-`vision-service/scripts/fix_host_permissions.sh` has fixed the folder.
+so the new model is what runs; never keep an old engine by hand. If that check
+fails for a model, the service logs why and still starts any other model, but
+refuses to start that one until the cause is fixed:
+
+- **`cannot hash <model>.onnx`**: the ONNX is unreadable. Make it readable
+  for the container, or copy in a good ONNX again. Removing the engine does
+  not help: the engine is checked against the ONNX.
+- **`cannot remove <engine>`**: an outdated engine could not be deleted.
+  Remove `deepstream/<model>.onnx_b*.engine` yourself, or let
+  `vision-service/scripts/fix_host_permissions.sh` make the folder writable
+  for the container.
 
 The first start builds the TensorRT engine (minutes). Export at the
 `detector.imgsz` the container uses (768; `export --imgsz`). Instead of `.env`

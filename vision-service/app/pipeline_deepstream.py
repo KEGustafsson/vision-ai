@@ -223,9 +223,11 @@ def stale_engine_error(pgie_cfg: Path, stale: str) -> Optional[str]:
     return (
         f"the cached TensorRT engine for {onnx} may be built from another "
         f"{onnx}, and the container could not check or remove it (see the "
-        "deepstream-entrypoint lines above in the log). Remove "
-        f"deepstream/{onnx}_b*.engine, or fix the folder's permissions with "
-        "vision-service/scripts/fix_host_permissions.sh, then restart."
+        "deepstream-entrypoint lines above in the log). If it says 'cannot "
+        f"hash', make deepstream/{onnx} readable or copy in a good one again. "
+        f"If it says 'cannot remove', remove deepstream/{onnx}_b*.engine or fix "
+        "the folder with vision-service/scripts/fix_host_permissions.sh. Then "
+        "restart."
     )
 
 
