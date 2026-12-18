@@ -136,8 +136,11 @@ python3 training/train_archipelago.py evaluate --device 0 \
 
 `prepare` reads the zip directly and extracts only the images it uses, into a
 cache folder of that zip's own under `WORK/aboships-plus/` (a different zip
-never reuses its files; caches from an older version of this script can be
-deleted).
+never reuses its files). A dataset keeps pointing at the cache it was prepared
+from: its manifest names those files, and `harmonize`, `teacher` and `evaluate`
+read them, with or without `--copy`. So keep an old cache (from another zip, or
+from an older version of this script, which used `WORK/aboships-plus/` itself)
+until every dataset prepared from it has been prepared again or deleted.
 `harmonize` and `train` can be re-run with other settings without preparing
 again: `harmonize` starts from the labels `prepare` wrote, and `train` uses the
 labels on disk (harmonised once `harmonize` has run). `prepare`, `teacher`,
@@ -294,6 +297,7 @@ docker compose -f docker-compose.deepstream.yml cp \
   archipelago.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
 echo "VISION_DETECTOR_MODEL=archipelago" >> .env
 docker compose -f docker-compose.deepstream.yml up -d
+docker compose -f docker-compose.deepstream.yml restart vision-service  # if already selected
 ```
 
 An image update refreshes the volume only with files the image ships, so your
@@ -308,7 +312,15 @@ repository-root `.env`:
 ```bash
 echo "VISION_DETECTOR_MODEL=archipelago" >> .env
 docker compose -f docker-compose.deepstream.yml up -d
+docker compose -f docker-compose.deepstream.yml restart vision-service  # if already selected
 ```
+
+Replacing an archipelago model that already ran works the same way: copy the
+new ONNX over the old one and restart the service. `up -d` alone does not
+restart a container whose settings did not change. On start, the service
+compares each ONNX with the one its cached TensorRT engine was built from
+(`.archipelago.onnx.sha256` beside it) and removes the engine if they differ,
+so the new model is what runs; never keep an old engine by hand.
 
 The first start builds the TensorRT engine (minutes). Export at the
 `detector.imgsz` the container uses (768; `export --imgsz`). Instead of `.env`

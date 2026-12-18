@@ -45,6 +45,10 @@ models/archipelago*.pt
 # file: never in an image, even if an export was interrupted or runs alongside.
 deepstream/.*.onnx
 models/.*.pt
+# a volume's engine records and export's lock files are per machine
+deepstream/.*.sha256
+deepstream/.*.export-lock
+models/.*.export-lock
 
 # NB: other model weights (models/*.pt) and the deepstream-yolo ONNX (deepstream/*.onnx)
 # are intentionally NOT excluded — they are required build inputs for offline /

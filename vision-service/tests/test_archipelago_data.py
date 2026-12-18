@@ -964,15 +964,13 @@ def test_prepare_clears_a_stale_marker_and_tests_on_the_fixed_coco_split(tmp_pat
     assert defaults["seed"] == ta.EVAL_SPLIT_SEED
 
 
+def _files(folder):
+    """The folder's files, without export's lock files."""
+    return sorted(p.name for p in folder.iterdir() if not p.name.endswith(".export-lock"))
+
+
 def _export_setup(tmp_path, monkeypatch, nc=5, valid=True):
-    import tempfile
-
     import train_archipelago as ta
-
-    # Export's destination locks live in the system temp folder: keep the
-    # tests' there (child processes included) out of the real one.
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     stock = tmp_path / "best.onnx"
     stock.write_text("stock")
@@ -1016,7 +1014,7 @@ def test_a_failed_export_keeps_the_old_model(tmp_path, monkeypatch, nc, valid):
         ta.cmd_export(args)
     assert (deploy / "archipelago.onnx").read_text() == "OLD"
     assert (deploy / "archipelago.pt").read_text() == "OLDPT"
-    assert sorted(p.name for p in deploy.iterdir()) == ["archipelago.onnx", "archipelago.pt"]
+    assert _files(deploy) == ["archipelago.onnx", "archipelago.pt"]
 
 
 def test_a_failed_weights_copy_publishes_none_of_the_export(tmp_path, monkeypatch):
@@ -1031,7 +1029,7 @@ def test_a_failed_weights_copy_publishes_none_of_the_export(tmp_path, monkeypatc
         ta.cmd_export(args)
     assert (deploy / "archipelago.onnx").read_text() == "OLD"
     assert (deploy / "archipelago.pt").read_text() == "OLDPT"
-    assert sorted(p.name for p in deploy.iterdir()) == ["archipelago.onnx", "archipelago.pt"]
+    assert _files(deploy) == ["archipelago.onnx", "archipelago.pt"]
 
 
 def test_a_checked_export_replaces_the_model(tmp_path, monkeypatch):
@@ -1040,7 +1038,7 @@ def test_a_checked_export_replaces_the_model(tmp_path, monkeypatch):
     assert (deploy / "archipelago.onnx").read_text() == "NEW"
     assert (deploy / "archipelago.pt").read_text() == "NEWPT"
     assert (deploy / "labels_archipelago.txt").read_text().split() == ad.CLASS_NAMES
-    assert sorted(p.name for p in deploy.iterdir()) == [
+    assert _files(deploy) == [
         "archipelago.onnx",
         "archipelago.pt",
         "labels_archipelago.txt",
@@ -1745,17 +1743,19 @@ def test_a_failed_restore_does_not_stop_the_others(tmp_path, monkeypatch, capsys
     def replace(src, dst):
         if Path(dst).name == "c.onnx" and Path(src).name.endswith(".tmp"):
             raise OSError("disk full")
-        if Path(dst).name == "a.pt" and ".previous" in Path(src).name:
-            raise OSError("read-only")  # a.pt cannot be put back
+        if Path(dst).name == "b.txt" and ".previous" in Path(src).name:
+            raise OSError("read-only")  # b.txt, restored first, cannot be put back
         return real(src, dst)
 
     monkeypatch.setattr(ta.os, "replace", replace)
     with pytest.raises(OSError, match="disk full"):
         ta._publish(staged)
-    assert finals[1].read_text() == "OLD" and finals[2].read_text() == "OLD"
+    assert finals[0].read_text() == "OLD"  # restored after b.txt failed
+    assert finals[1].read_text() == "NEW" and finals[2].read_text() == "OLD"
     assert "could not restore" in capsys.readouterr().err
     kept = [p for p in tmp_path.iterdir() if ".previous" in p.name]
-    assert len(kept) == 1 and kept[0].read_text() == "OLD"  # a.pt's old file, left to restore
+    assert [p.name.startswith(".b.") for p in kept] == [True]  # b.txt's old file, kept
+    assert kept[0].read_text() == "OLD"
 
 
 def test_export_reads_one_private_copy_and_keeps_out_when_names_clash(tmp_path, monkeypatch):
@@ -1779,6 +1779,64 @@ def test_export_reads_one_private_copy_and_keeps_out_when_names_clash(tmp_path, 
         ta.cmd_export(args)
     assert (deploy / "archipelago.onnx").read_text() == "OLD"  # not the stock export
     assert Path(loaded[0]).parent != deploy and not Path(loaded[0]).exists()  # private, gone
+
+
+def test_a_backup_never_overwrites_and_a_failed_copy_leaves_nothing(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    final = tmp_path / "a.pt"
+    final.write_text("OLD")
+    taken = tmp_path / f".a.{'0' * 32}.previous.pt"
+    taken.write_text("someone's")
+    ids = iter([types.SimpleNamespace(hex="0" * 32), types.SimpleNamespace(hex="1" * 32)])
+    monkeypatch.setattr(ta.uuid, "uuid4", lambda: next(ids))
+    prev = ta._backup(final)  # the first name is taken: another is used
+    assert taken.read_text() == "someone's" and prev.name == f".a.{'1' * 32}.previous.pt"
+    prev.unlink()
+
+    def no_links(src, dst):
+        raise PermissionError("no hard links on this filesystem")
+
+    def broken(src, dst, length=0):
+        dst.write(b"PA")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ta.uuid, "uuid4", lambda: types.SimpleNamespace(hex="2" * 32))
+    monkeypatch.setattr(ta.os, "link", no_links)
+    monkeypatch.setattr(ta.shutil, "copyfileobj", broken)
+    with pytest.raises(OSError, match="disk full"):
+        ta._backup(final)
+    assert sorted(p.name for p in tmp_path.iterdir()) == [taken.name, "a.pt"]
+
+
+def test_a_symlink_to_a_runs_checkpoint_is_that_run(tmp_path):
+    import train_archipelago as ta
+
+    ckpt = tmp_path / "runs" / "x" / "weights" / "best.pt"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_text("w")
+    link = tmp_path / "elsewhere" / "best.pt"
+    link.parent.mkdir()
+    link.symlink_to(ckpt)
+    args = argparse.Namespace(work=tmp_path)
+    assert ta._managed_run(args, link) == "x"
+
+
+def test_runs_and_crops_stay_out_of_the_dataset(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    def args(data, work=tmp_path):
+        return argparse.Namespace(data=data, work=work, coco=tmp_path / "coco")
+
+    ta._check_not_inside_dataset(args(tmp_path / "ds"))  # beside them: fine
+    for data, match in (
+        (tmp_path / "runs", "inside .*runs"),
+        (tmp_path / "runs" / "x" / "ds", "inside .*runs"),
+        (tmp_path / "seadronessee_crops", "SeaDronesSee crops"),
+    ):
+        with pytest.raises(SystemExit, match=match):
+            ta._check_not_inside_dataset(args(data))
+    ta._check_not_inside_dataset(args(tmp_path / "runs_other"))  # a sibling, not inside
 
 
 def test_export_of_a_named_runs_checkpoint_holds_that_run(tmp_path, monkeypatch):
@@ -1815,6 +1873,7 @@ def test_two_exports_to_one_place_take_turns(tmp_path, monkeypatch):
         ],
         stdout=subprocess.PIPE,
         text=True,
+        env={**os.environ, "TMPDIR": str(tmp_path / "elsewhere")},  # another temp folder
     )
     try:
         assert holder.stdout.readline().strip() == "held"
@@ -1866,11 +1925,7 @@ def test_each_aboships_zip_gets_its_own_cache_and_members_keep_their_names(tmp_p
 
 
 def test_train_and_export_hold_their_run_folder(tmp_path, monkeypatch):
-    import tempfile
-
     import train_archipelago as ta
-
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # export's destination locks
 
     run = tmp_path / "runs" / "x"
     held = []

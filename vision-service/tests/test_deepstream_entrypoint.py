@@ -148,3 +148,45 @@ def test_writes_the_identity_last(tmp_path):
     commit = script.index('mv -f "$ds_dir/.image-id.tmp" "$ds_dir/.image-id"')
     assert loop < commit
     assert '[ "$(basename "$f")" = ".image-id" ] && continue' in script
+
+
+# ── an engine is tied to the ONNX it was built from ───────────────────────────
+def _model(vol: Path, onnx: str, engine_first: bool = False) -> None:
+    """archipelago.onnx and its engine; by default the engine is the newer one."""
+    files = [vol / "archipelago.onnx", vol / "archipelago.onnx_b2_gpu0_fp16.engine"]
+    if engine_first:
+        files.reverse()
+    for i, f in enumerate(files):
+        f.write_text(onnx if f.suffix == ".onnx" else "engine\n")
+        os.utime(f, (1_000_000 + i, 1_000_000 + i))
+
+
+def test_an_engine_from_the_onnx_there_is_kept_and_recorded(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "v12\n")
+    r = _run(t, sync=False)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+    assert len((t["vol"] / ".archipelago.onnx.sha256").read_text().strip()) == 64
+    assert _run(t, sync=False).returncode == 0  # and again: same file, same engine
+    assert (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+
+
+def test_a_replaced_onnx_drops_its_engine(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "v11\n")
+    assert _run(t, sync=False).returncode == 0  # records v11's hash
+    engine = t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine"
+    (t["vol"] / "archipelago.onnx").write_text("v12\n")  # copied in, same name
+    os.utime(t["vol"] / "archipelago.onnx", (900_000, 900_000))  # even with an old time
+    r = _run(t, sync=False)
+    assert r.returncode == 0, r.stderr
+    assert not engine.exists() and "removed archipelago.onnx_b2_gpu0_fp16.engine" in r.stdout
+    assert (t["vol"] / "yolo11n_ds.onnx").exists()  # other models are not touched
+
+
+def test_without_a_record_an_engine_older_than_its_onnx_goes(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "v12\n", engine_first=True)  # the ONNX replaced after the build
+    assert _run(t, sync=False).returncode == 0
+    assert not (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()

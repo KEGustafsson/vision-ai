@@ -24,6 +24,10 @@ vision-service/deepstream/*.engine
 # (training/train_marine_surveillance.py). The labels_*.txt and pgie_*.txt configs
 # beside them ARE committed.
 vision-service/deepstream/*.onnx
+# The entrypoint's record of which ONNX each cached engine was built from, and
+# the lock files export keeps beside each file it writes.
+vision-service/deepstream/.*.sha256
+*.export-lock
 vision-service/samples/*.mp4
 vision-service/samples/*.mkv
 

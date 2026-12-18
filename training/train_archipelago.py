@@ -713,16 +713,31 @@ def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
 def _check_not_inside_dataset(args) -> None:
     """Refuse inputs or the work folder inside --data: replacing the dataset
     would delete them. --data inside --work is the normal layout."""
-    data = os.path.abspath(args.data)
-    for attr in ("work", "coco", "abo", "abo_extract", "lars", "seadronessee"):
-        value = getattr(args, attr, None)
-        if not value:
-            continue
-        path = os.path.abspath(value)
-        if os.path.commonpath([data, path]) == data:
+    data = os.path.realpath(args.data)
+
+    def inside(path: str, folder: str) -> bool:  # path is folder or within it
+        return os.path.commonpath([folder, path]) == folder
+
+    keep = [
+        (f"--{a.replace('_', '-')} {getattr(args, a)}", getattr(args, a))
+        for a in ("work", "coco", "abo", "abo_extract", "lars", "seadronessee")
+        if getattr(args, a, None)
+    ]
+    if getattr(args, "work", None):
+        # Folders written under --work that outlive the dataset: the crop
+        # originals the dataset links to, and the training runs.
+        keep.append(("the SeaDronesSee crops", args.work / "seadronessee_crops"))
+        runs = os.path.realpath(args.work / "runs")
+        if inside(data, runs):
             raise SystemExit(
-                f"--{attr.replace('_', '-')} {value} is inside --data {args.data}, which "
-                "prepare replaces as a whole; keep it outside"
+                f"--data {args.data} is inside {args.work / 'runs'}, which train, teacher "
+                "and export write; keep it outside (inside --work is fine)"
+            )
+    for what, value in keep:
+        if inside(os.path.realpath(value), data):
+            raise SystemExit(
+                f"{what} is inside --data {args.data}, which prepare replaces as a "
+                "whole; keep it outside"
             )
 
 
@@ -1021,19 +1036,21 @@ def _train_model(args, manifest: dict) -> None:
 # ── export ────────────────────────────────────────────────────────────────────
 def _managed_run(args, weights: Path) -> Optional[str]:
     """The run name if ``weights`` is a checkpoint under WORK/runs/<run>/."""
-    runs = os.path.abspath(args.work / "runs")
-    path = os.path.abspath(weights)
+    runs = os.path.realpath(args.work / "runs")
+    path = os.path.realpath(weights)  # a symlink to a run's checkpoint is that checkpoint
     if os.path.commonpath([runs, path]) != runs or path == runs:
         return None
     return Path(os.path.relpath(path, runs)).parts[0]
 
 
+EXPORT_LOCK = ".export-lock"  # beside each file export writes
+
+
 def _destination_lock(dest: Path, step: str):
-    """Hold one output file: a lock in the system temp folder keyed by its path,
-    so exports from any --work that write the same file take turns, and the
-    deploy folders get no lock files."""
-    key = hashlib.sha1(os.path.abspath(dest).encode()).hexdigest()[:16]
-    lock_file = Path(tempfile.gettempdir()) / "archipelago-locks" / f"{key}.lock"
+    """Hold one output file, with a lock file beside it: every process that
+    writes that file finds the same lock, whatever its --work or TMPDIR."""
+    dest = Path(os.path.realpath(dest))
+    lock_file = dest.with_name(f".{dest.name}{EXPORT_LOCK}")
     return ad.dataset_lock(dest, step, "this export destination", lock_file=lock_file)
 
 
@@ -1123,6 +1140,35 @@ Or export straight there with --out and --pt-out.
 """)
 
 
+def _backup(final: Path) -> Path:
+    """A private copy of ``final`` under a new name: a hard link where the
+    filesystem allows, else an exclusive copy. Never writes over an existing
+    file (a taken name is retried with another), and a copy that fails part
+    way is removed before the error goes on."""
+    for _ in range(100):
+        prev = final.with_name(f".{final.stem}.{uuid.uuid4().hex}.previous{final.suffix}")
+        try:
+            os.link(final, prev)
+            return prev
+        except FileExistsError:
+            continue
+        except OSError:
+            pass  # no hard links here: copy instead
+        try:
+            dst = open(prev, "xb")
+        except FileExistsError:
+            continue
+        try:
+            with dst, open(final, "rb") as src:
+                shutil.copyfileobj(src, dst)
+            shutil.copystat(final, prev)
+        except BaseException:
+            prev.unlink(missing_ok=True)
+            raise
+        return prev
+    raise OSError(f"no free backup name beside {final}")
+
+
 def _publish(staged: List[tuple]) -> None:
     """Rename each (temp, final) pair into place. If one fails, every final
     already replaced gets its previous file back (or is removed if it had
@@ -1132,12 +1178,7 @@ def _publish(staged: List[tuple]) -> None:
     try:
         for tmp, final in staged:
             if final.exists():
-                prev = final.with_name(f".{final.stem}.{uuid.uuid4().hex}.previous{final.suffix}")
-                try:
-                    os.link(final, prev)  # no copy, and never over an existing file
-                except OSError:
-                    shutil.copy2(final, prev)
-                backups[final] = prev
+                backups[final] = _backup(final)  # registered once it is complete
             os.replace(tmp, final)
             replaced.append(final)
     except BaseException:

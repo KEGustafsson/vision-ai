@@ -76,4 +76,32 @@ if [ ! -f "$dest" ] && [ -f "$seed" ]; then
         exit 1
     fi
 fi
+# nvinfer caches each model's TensorRT engine beside its ONNX
+# (<model>.onnx_b2_gpu0_fp16.engine) and reuses it whenever it exists, so an
+# ONNX replaced under the same name (a newly trained model copied in) would
+# keep running the OLD detector. Each engine is therefore tied to its ONNX's
+# sha256, recorded in .<model>.onnx.sha256: when the ONNX differs, its engines
+# are removed and nvinfer rebuilds them from the new file. Without a record
+# yet (the first start with this check), only engines older than their ONNX
+# are removed, so an engine built from the file already there is kept.
+for onnx in "$ds_dir"/*.onnx; do
+    [ -f "$onnx" ] || continue
+    name=$(basename "$onnx")
+    record="$ds_dir/.$name.sha256"
+    sum=$(sha256sum "$onnx" | cut -d' ' -f1)
+    have=$(cat "$record" 2>/dev/null || true)
+    [ "$have" = "$sum" ] && continue
+    for engine in "$ds_dir/$name"_b*.engine; do
+        [ -e "$engine" ] || continue                 # an unmatched glob
+        if [ -n "$have" ] || [ "$onnx" -nt "$engine" ]; then
+            rm -f "$engine"                          # set -e: never run a stale one
+            echo "deepstream-entrypoint: removed $(basename "$engine"): built" \
+                 "from another $name; nvinfer rebuilds it (minutes)"
+        fi
+    done
+    if ! { printf '%s\n' "$sum" > "$record.tmp" && mv -f "$record.tmp" "$record"; }; then
+        echo "deepstream-entrypoint: cannot record $record; the engine check" \
+             "falls back to file times next start" >&2
+    fi
+done
 exec "$@"
