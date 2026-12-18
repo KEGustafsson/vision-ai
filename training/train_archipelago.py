@@ -1190,16 +1190,21 @@ def _publish(staged: List[tuple]) -> None:
     already replaced gets its previous file back (or is removed if it had
     none), so the set stays whole; finals not yet replaced are not touched."""
     backups: Dict[Path, Path] = {}  # final -> a private link to its previous file
-    replaced: List[Path] = []
+    started: List[tuple] = []
     try:
         for tmp, final in staged:
             if final.exists():
                 backups[final] = _backup(final)  # registered once it is complete
+            # Registered before the rename, so an interrupt (Ctrl-C) right after
+            # it still rolls this file back; the temp file still being there
+            # tells a rename that never happened.
+            started.append((tmp, final))
             os.replace(tmp, final)
-            replaced.append(final)
     except BaseException:
         failed = []
-        for final in reversed(replaced):
+        for tmp, final in reversed(started):
+            if os.path.lexists(tmp):
+                continue  # not renamed: the final is as it was
             try:
                 if final in backups:
                     os.replace(backups.pop(final), final)

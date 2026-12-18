@@ -1732,6 +1732,26 @@ def test_a_failed_publish_puts_back_only_what_it_replaced(tmp_path, monkeypatch)
     ]
 
 
+def test_an_interrupt_just_after_a_rename_still_rolls_it_back(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    finals, staged = _staged(tmp_path)
+    for f in finals:
+        f.write_text("OLD")
+    real = os.replace
+
+    def replace(src, dst):
+        real(src, dst)
+        if Path(dst).name == "b.txt" and Path(src).name.endswith(".tmp"):
+            raise KeyboardInterrupt  # Ctrl-C after b.txt is in place, before the next line
+
+    monkeypatch.setattr(ta.os, "replace", replace)
+    with pytest.raises(KeyboardInterrupt):
+        ta._publish(staged)
+    assert [f.read_text() for f in finals] == ["OLD", "OLD", "OLD"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pt", "b.txt", "c.onnx"]
+
+
 def test_a_failed_restore_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
     import train_archipelago as ta
 
