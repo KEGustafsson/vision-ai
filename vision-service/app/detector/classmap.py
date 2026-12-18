@@ -145,6 +145,40 @@ _SYNTH_INV = {
 VESSEL_SUBTYPES = ("boat", "sailboat", "ship", "speedboat", "warship")
 
 
+# Two of COCO's 80 raw names, enough to recognise COCO weights by their names.
+_COCO_SIGNATURE = {0: "person", 8: "boat"}
+
+
+def model_class_mismatch(model: str, names) -> Optional[str]:
+    """Why weights whose own class names are ``names`` ({raw id: name}) must not
+    be decoded with ``model``'s class table, or None when they may (or when
+    there are no names to tell by).
+
+    Decoding with the wrong table mislabels or drops every detection silently:
+    COCO raw 8 (boat) is not an archipelago class, so every vessel would vanish.
+    """
+    if not names:
+        return None
+    names = {int(k): str(v) for k, v in dict(names).items()}
+    looks_coco = len(names) == 80 and all(
+        names.get(i) == n for i, n in _COCO_SIGNATURE.items()
+    )
+    if model == MODEL_COCO:
+        if looks_coco:
+            return None
+        return f"detector.model is 'coco', but the weights have {len(names)} other classes"
+    if looks_coco:
+        return f"detector.model is {model!r}, but the weights are a COCO model"
+    if model == MODEL_ARCHIPELAGO and names != _AP_LABEL:
+        return (f"detector.model is 'archipelago', but the weights' classes are "
+                f"{sorted(names.values())}, not {sorted(_AP_LABEL.values())}")
+    table = _MODEL_TABLES.get(model)
+    if table and max(table[0]) >= len(names):
+        return (f"detector.model is {model!r}, whose class ids go up to "
+                f"{max(table[0])}, but the weights have {len(names)} classes")
+    return None
+
+
 def expand_labels(labels: Optional[Iterable[str]]) -> Optional[FrozenSet[str]]:
     """The set of canonical labels an operator selection admits.
 

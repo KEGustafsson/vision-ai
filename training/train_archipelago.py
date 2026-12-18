@@ -33,6 +33,7 @@ training/_archipelago/ (git-ignored) unless --work says otherwise.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import importlib.util
 import json
@@ -97,16 +98,24 @@ def _classmap():
     return mod
 
 
+def _part(dest: Path) -> Path:
+    """A temp file of this operation's own beside ``dest`` (same suffix, so
+    OpenCV picks the same format): written whole, then renamed over ``dest``,
+    so no reader, in this run or another sharing the folder, sees it part-written."""
+    return dest.with_name(f".{dest.stem}.{os.getpid()}-{uuid.uuid4().hex[:8]}.part{dest.suffix}")
+
+
 def _download(url: str, dest: Path, retries: int = 4) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp = dest.with_name(dest.name + ".part")
     for attempt in range(retries):
+        tmp = _part(dest)
         try:
             with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
-            tmp.replace(dest)
+            os.replace(tmp, dest)
             return
         except OSError as e:
+            tmp.unlink(missing_ok=True)
             if attempt == retries - 1:
                 raise SystemExit(f"download failed: {url}: {e}")
             time.sleep(2 ** (attempt + 1))
@@ -185,7 +194,7 @@ def _ensure_annotations(coco: Path, zpath: Path, members: Sequence[str]) -> None
         )
     with zipfile.ZipFile(zpath) as z:
         for m in todo:
-            z.extract(m, coco)
+            _extract(z, m, coco)
 
 
 def _water_scenes(coco: Path, zpath: Path) -> set:
@@ -283,7 +292,7 @@ def cmd_fetch_coco(args) -> Dict[str, set]:
             if i % 500 == 0 or i == len(jobs):
                 print(f"  {i}/{len(jobs)}")
     selection = {f: sorted(r.key for r in rs) for f, rs in chosen.items()}
-    tmp = coco / f".selection.{os.getpid()}.json"
+    tmp = _part(coco / "selection.json")
     tmp.write_text(json.dumps(selection, indent=1))
     os.replace(tmp, coco / "selection.json")
     print(f"wrote {coco / 'selection.json'} (prepare uses it)")
@@ -291,18 +300,28 @@ def cmd_fetch_coco(args) -> Dict[str, set]:
 
 
 # ── prepare ───────────────────────────────────────────────────────────────────
+def _member_path(extract_dir: Path, name: str) -> Path:
+    """Where zip member ``name`` goes under ``extract_dir``; refuses one outside it
+    (checked before any cached copy there is trusted)."""
+    root = extract_dir.resolve()
+    target = (extract_dir / name).resolve()
+    if os.path.commonpath([str(root), str(target)]) != str(root):
+        raise SystemExit(f"{name}: a zip member outside the extraction folder")
+    return target
+
+
 def _extract(z: zipfile.ZipFile, name: str, extract_dir: Path) -> Path:
     """Extract one member beside its target, then rename it in: another run
     sharing the folder never reads a part-written file."""
-    root = extract_dir.resolve()
-    target = (extract_dir / name).resolve()
-    if os.path.commonpath([root, target]) != str(root):
-        raise SystemExit(f"{name}: a zip member outside the extraction folder")
+    target = _member_path(extract_dir, name)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp = target.with_name(f".{target.name}.{os.getpid()}.extracting")
-    with z.open(name) as src, open(tmp, "wb") as dst:
-        shutil.copyfileobj(src, dst)
-    os.replace(tmp, target)
+    tmp = _part(target)
+    try:
+        with z.open(name) as src, open(tmp, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+        os.replace(tmp, target)
+    finally:
+        tmp.unlink(missing_ok=True)
     return target
 
 
@@ -317,7 +336,7 @@ def _abo_from_zip(zpath: Path, extract_dir: Path):
         if Path(n).suffix.lower() in ad.IMAGE_EXTS:
             by_base.setdefault(Path(n).name, []).append(n)
     for n in jsons:
-        if not (extract_dir / n).is_file():
+        if not _member_path(extract_dir, n).is_file():
             _extract(z, n, extract_dir)
 
     def resolve(file_name: str, ann_dir: Path) -> Optional[Path]:
@@ -329,16 +348,16 @@ def _abo_from_zip(zpath: Path, extract_dir: Path):
         else:
             ends = [h for h in hits if h.endswith(rel)]
             pick = ends[0] if len(ends) == 1 else None
-        return extract_dir / pick if pick else None
+        return _member_path(extract_dir, pick) if pick else None
 
     def extract(paths: Sequence[Path]) -> None:
         todo = [p for p in paths if not p.is_file()]
         for i, p in enumerate(todo, 1):
-            _extract(z, p.relative_to(extract_dir).as_posix(), extract_dir)
+            _extract(z, p.relative_to(extract_dir.resolve()).as_posix(), extract_dir)
             if i % 2000 == 0 or i == len(todo):
                 print(f"  extracted {i}/{len(todo)} ABOships images")
 
-    files = [extract_dir / n for n in jsons]
+    files = [_member_path(extract_dir, n) for n in jsons]
     return files, resolve, extract
 
 
@@ -550,8 +569,14 @@ def _read_sds(args) -> List[ad.ImageRecord]:
                     if image is None or image.shape[:2] != (r.height, r.width):
                         raise SystemExit(f"cannot read {r.path} at {r.width}x{r.height}")
                 x0, y0, x1, y1 = win
-                if not cv2.imwrite(str(dest), image[y0:y1, x0:x1], [cv2.IMWRITE_JPEG_QUALITY, 95]):
-                    raise SystemExit(f"cannot write {dest}")
+                tmp = _part(dest)
+                try:
+                    crop = image[y0:y1, x0:x1]
+                    if not cv2.imwrite(str(tmp), crop, [cv2.IMWRITE_JPEG_QUALITY, 95]):
+                        raise SystemExit(f"cannot write {dest}")
+                    os.replace(tmp, dest)
+                finally:
+                    tmp.unlink(missing_ok=True)
             out.append(
                 ad.ImageRecord(
                     key=f"{r.key}_c{i}",
@@ -582,30 +607,58 @@ def _prepared_for(d: Path, data: Path) -> bool:
     return f.is_file() and f.read_text().strip() == str(data)
 
 
+def _swap_record(data: Path) -> Path:
+    """Beside --data while prepare swaps a new dataset in: the backup's name."""
+    return data.with_name(f".{data.name}.swapping")
+
+
+def _recover_dataset(data: Path) -> None:
+    """Undo a swap a stopped prepare left half done (the caller holds the lock).
+
+    The swap record names the one backup that holds the previous dataset; it
+    is put back only if --data is missing. Other marked backups are retired
+    copies, never put back. Runs before any input is read, so a retry whose
+    inputs are gone still gets the old dataset back.
+    """
+    data = data.absolute()
+    record = _swap_record(data)
+    if not record.is_file():
+        return
+    backup = data.with_name(record.read_text().strip())
+    if (
+        not data.exists()
+        and backup.name.startswith(f".{data.name}.old-")
+        and _prepared_for(backup, data)
+        and (backup / "manifest.json").is_file()
+    ):
+        print(f"putting back {backup.name}: a previous prepare stopped while swapping")
+        backup.rename(data)
+    record.unlink()
+
+
+def _ours(data: Path, kind: str) -> List[Path]:
+    """Folders prepare marked for this --data: kind "preparing" or "old"."""
+    if not data.parent.is_dir():
+        return []
+    return [
+        d
+        for d in data.parent.iterdir()
+        if d.name.startswith(f".{data.name}.{kind}-") and d.is_dir() and _prepared_for(d, data)
+    ]
+
+
 def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
-    """Write the dataset beside ``--data``, then swap it in (the caller holds the lock).
+    """Write the dataset beside ``--data``, then swap it in (the caller holds the
+    lock and has run ``_recover_dataset``).
 
     A run stopped while writing leaves the old dataset as it was. One stopped
-    between the swap's two renames leaves the old dataset in a backup folder,
-    and the next run puts it back first. Only folders marked as prepare's for
-    this --data are ever moved back or deleted.
+    between the swap's two renames leaves the old dataset in the backup the
+    swap record names, and the next run puts it back. Only folders marked as
+    prepare's for this --data are ever moved back or deleted.
     """
     data = args.data.absolute()
-    ours = [
-        d
-        for d in (data.parent.iterdir() if data.parent.is_dir() else [])
-        if d.name.startswith(f".{data.name}.") and d.is_dir() and _prepared_for(d, data)
-    ]
-    backups = sorted(
-        (d for d in ours if d.name.startswith(f".{data.name}.old-")),
-        key=lambda d: d.stat().st_mtime,
-    )
-    if not data.exists() and backups and (backups[-1] / "manifest.json").is_file():
-        print(f"putting back {backups[-1].name}: a previous prepare stopped while swapping")
-        backups.pop().rename(data)
-    for d in ours:  # a stopped run's staging folders
-        if d.name.startswith(f".{data.name}.preparing-"):
-            shutil.rmtree(d)
+    for d in _ours(data, "preparing"):  # a stopped run's staging folders
+        shutil.rmtree(d)
     if data.exists() and not (data / "manifest.json").is_file() and any(data.iterdir()):
         raise SystemExit(
             f"--data {args.data} is not empty and not a dataset prepare "
@@ -628,16 +681,23 @@ def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
     if data.exists():
         (data / PREPARED_FOR).write_text(str(data))  # its backup is ours to put back
         backup = data.with_name(f".{data.name}.old-{uuid.uuid4().hex[:8]}")
+        record = _swap_record(data)
+        tmp = _part(record)
+        tmp.write_text(backup.name)
+        os.replace(tmp, record)  # before the first rename: recovery knows which backup
         data.rename(backup)
-        backups.append(backup)
-    staging.rename(data)
-    for d in backups:  # only once the new dataset is in place
+        staging.rename(data)
+        record.unlink()
+    else:
+        staging.rename(data)
+    for d in _ours(data, "old"):  # only once the new dataset is in place
         shutil.rmtree(d)
     return manifest
 
 
 def cmd_prepare(args) -> None:
     with ad.dataset_lock(args.data, "prepare"):  # before reading: a second run stops here
+        _recover_dataset(args.data)
         _prepare(args)
 
 
@@ -750,8 +810,15 @@ def _train_kwargs(args, run_name: str) -> dict:
     )
 
 
+def _run_lock(args, run_name: str, step: str):
+    """Hold the training run folder WORK/runs/<run_name>: runs with other
+    datasets but the same --work would otherwise train into, export and score
+    one checkpoint."""
+    return ad.dataset_lock(args.work / "runs" / run_name, step, "this training run")
+
+
 def cmd_teacher(args) -> None:
-    with ad.dataset_lock(args.data, "teacher"):
+    with ad.dataset_lock(args.data, "teacher"), _run_lock(args, "teacher", "teacher"):
         manifest = ad.load_manifest(args.data)
         ad.mark_writing(args.data, "teacher")
         ad.restore(args.data, manifest)  # train on ABOships' own labels, not harmonised ones
@@ -891,7 +958,7 @@ def _harmonize(args) -> None:
 
 def cmd_train(args) -> None:
     _check_distill(args)
-    with ad.dataset_lock(args.data, "train"):
+    with ad.dataset_lock(args.data, "train"), _run_lock(args, args.name, "train"):
         ad.check_trainable(args.data)
         if not (args.data / "harmonize_report.json").is_file():
             print(
@@ -921,7 +988,21 @@ def _train_model(args, manifest: dict) -> None:
 
 # ── export ────────────────────────────────────────────────────────────────────
 def cmd_export(args) -> None:
-    weights = args.weights or (args.work / "runs" / args.name / "weights" / "best.pt")
+    if args.weights:
+        _export(args, args.weights)
+    else:  # the run's own checkpoint: no training run may replace it meanwhile
+        with _run_lock(args, args.name, "export"):
+            _export(args, args.work / "runs" / args.name / "weights" / "best.pt")
+
+
+def _export(args, weights: Path) -> None:
+    labels = args.out.parent / "labels_archipelago.txt"
+    dests = [Path(os.path.abspath(d)) for d in (args.out, labels, args.pt_out)]
+    if len(set(dests)) < 3:
+        raise SystemExit(
+            f"--out {args.out}, its labels file {labels.name} and --pt-out {args.pt_out} "
+            "must be three different files"
+        )
     model = _yolo(str(weights))
     names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
     got = [names[i] for i in sorted(names)]
@@ -952,7 +1033,6 @@ def cmd_export(args) -> None:
         raise
     # The labels and weights are staged too, and all three are renamed into
     # place only once every one is complete.
-    labels = args.out.parent / "labels_archipelago.txt"
     args.pt_out.parent.mkdir(parents=True, exist_ok=True)
     staged = [
         (tmp, args.out),
@@ -967,8 +1047,7 @@ def cmd_export(args) -> None:
             if t.is_file():
                 t.unlink()
         raise
-    for t, final in reversed(staged):  # the ONNX last: DeepStream's file names the set
-        os.replace(t, final)
+    _publish(list(reversed(staged)))  # the ONNX last: DeepStream's file names the set
     print(f"""
 DeepStream ONNX : {args.out}  ({n} anchors x 6, input {args.imgsz})
 labels          : {labels}
@@ -985,6 +1064,38 @@ Nothing is deployed by export; to use it (see docs/training-archipelago.md):
                 (TensorRT: build the engine from it with scripts/export_engine.py).
 Or export straight there with --out and --pt-out.
 """)
+
+
+def _publish(staged: List[tuple]) -> None:
+    """Rename each (temp, final) pair into place. If one fails, the finals
+    already replaced get their previous files back, so the set stays whole."""
+    kept = []  # (copy of the previous file or None, final)
+    try:
+        for tmp, final in staged:
+            prev = None
+            if final.exists():
+                prev = final.with_name(f".{final.stem}.previous{final.suffix}")
+                prev.unlink(missing_ok=True)
+                try:
+                    os.link(final, prev)  # no copy, and final never goes missing
+                except OSError:
+                    shutil.copy2(final, prev)
+            kept.append((prev, final))
+            os.replace(tmp, final)
+    except BaseException:
+        for prev, final in reversed(kept):
+            if prev and final.exists() and os.path.samefile(prev, final):
+                prev.unlink()  # never replaced (and renaming a hard link onto itself is a no-op)
+            elif prev:
+                os.replace(prev, final)
+            else:
+                final.unlink(missing_ok=True)
+        for tmp, _ in staged:
+            tmp.unlink(missing_ok=True)
+        raise
+    for prev, _ in kept:
+        if prev:
+            prev.unlink()
 
 
 # ── evaluate ──────────────────────────────────────────────────────────────────
@@ -1070,9 +1181,14 @@ def _all_dataset_steps(args) -> None:
 
 def cmd_all(args) -> None:
     _check_distill(args)
-    # Held from the COCO selection to the report, so the model is trained and
-    # scored on one dataset and no other run changes it in between.
-    with ad.dataset_lock(args.data, "all"):
+    # The dataset and both run folders are held from the COCO selection to the
+    # report, so the model is trained, exported and scored on one dataset and
+    # one checkpoint, and no other run changes either in between.
+    with contextlib.ExitStack() as held:
+        held.enter_context(ad.dataset_lock(args.data, "all"))
+        held.enter_context(_run_lock(args, "teacher", "all"))
+        held.enter_context(_run_lock(args, args.name, "all"))
+        _recover_dataset(args.data)  # before any input is read
         args.coco_keep = cmd_fetch_coco(args)
         _all_dataset_steps(args)
         args.weights = None

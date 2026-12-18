@@ -8,6 +8,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import types
 import zipfile
@@ -919,7 +920,7 @@ def test_a_failed_painted_write_keeps_the_original_and_train_refuses(tmp_path, m
     assert sorted(p.name for p in (data / "images/train").iterdir()) == ["abo_a.png"]
     assert (data / ad.HARMONIZE_MARKER).exists()
     with pytest.raises(SystemExit, match="harmonize"):
-        ta.cmd_train(argparse.Namespace(data=data))
+        ta.cmd_train(argparse.Namespace(data=data, work=tmp_path, name="x"))
 
 
 def test_prepare_clears_a_stale_marker_and_tests_on_the_fixed_coco_split(tmp_path, monkeypatch):
@@ -1331,6 +1332,11 @@ def test_a_coco_annotations_zip_that_is_not_the_official_one_is_refused(tmp_path
 
 
 # ── the dataset lock and its unfinished-rewrite marker ─────────────────────────
+# The holder as it wrote itself, or (where the OS will not let the locked file
+# be read, as on Windows) "another run"; either way the dataset is named in use.
+HELD_BY = r"(?:{} \(pid \d+\)|another run) is using this dataset"
+
+
 def _try_lock_elsewhere(data):
     """Try the lock from another process; returns its exit code and output."""
     import subprocess
@@ -1352,7 +1358,7 @@ def test_one_run_at_a_time_holds_the_dataset(tmp_path):
             pass
         assert str(ad.lock_path(data)) in ad._HELD  # the inner exit kept the outer hold
         code, out = _try_lock_elsewhere(data)
-        assert code != 0 and "teacher (pid" in out and "is using this dataset" in out
+        assert code != 0 and re.search(HELD_BY.format("teacher"), out)
     code, out = _try_lock_elsewhere(data)  # released on exit
     assert code == 0 and "got it" in out
     assert ad.lock_path(data).parent == tmp_path  # beside the dataset, not in it
@@ -1394,11 +1400,11 @@ def test_a_teacher_stopped_during_restore_leaves_a_dataset_train_refuses(tmp_pat
     monkeypatch.setattr(ad, "load_manifest", lambda d: {"images": []})
     monkeypatch.setattr(ad, "restore", boom)
     with pytest.raises(RuntimeError):
-        ta.cmd_teacher(argparse.Namespace(data=tmp_path))
+        ta.cmd_teacher(argparse.Namespace(data=tmp_path, work=tmp_path))
     assert ad.dataset_mark(tmp_path) == "teacher"
     assert not ad._HELD  # the lock went with the run
     with pytest.raises(SystemExit, match="did not finish"):
-        ta.cmd_train(argparse.Namespace(data=tmp_path))
+        ta.cmd_train(argparse.Namespace(data=tmp_path, work=tmp_path, name="x"))
 
 
 def _prepare_args(tmp_path, monkeypatch, data):
@@ -1482,7 +1488,7 @@ def test_a_stopped_prepare_keeps_the_old_dataset_and_a_held_one_is_refused(tmp_p
         assert holder.stdout.readline().strip() == "held"
         reads = []
         monkeypatch.setattr(ta, "_read_abo", lambda a: reads.append(a) or [])
-        with pytest.raises(SystemExit, match="train \\(pid .* is using this dataset"):
+        with pytest.raises(SystemExit, match=HELD_BY.format("train")):
             ta.cmd_prepare(args)
         assert reads == []  # refused before reading any input
         assert _dataset_keys(data) == ["abo_new"]
@@ -1598,6 +1604,141 @@ def test_zip_members_are_extracted_whole_and_only_inside_the_folder(tmp_path):
             ta._extract(z, "../evil.json", out)
     assert not (tmp_path / "evil.json").exists()
     assert sorted(p.name for p in (out / "ann").iterdir()) == ["x.json"]  # no temp left
+
+
+def test_a_retry_whose_inputs_are_gone_still_gets_the_old_dataset_back(tmp_path, monkeypatch):
+    data = tmp_path / "ds"
+    ta, args = _prepare_args(tmp_path, monkeypatch, data)
+    ta.cmd_prepare(args)
+    real_rename = Path.rename
+
+    def rename(self, target):
+        if self.name.startswith(".ds.preparing-"):
+            raise KeyboardInterrupt
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    args.key = "abo_new"
+    with pytest.raises(KeyboardInterrupt):
+        ta.cmd_prepare(args)
+    monkeypatch.setattr(Path, "rename", real_rename)
+    assert not data.exists()
+
+    def gone(a):
+        raise SystemExit("--abo: no such file")
+
+    monkeypatch.setattr(ta, "_read_abo", gone)
+    with pytest.raises(SystemExit, match="no such file"):
+        ta.cmd_prepare(args)
+    assert _dataset_keys(data) == ["abo_old"]  # put back before the inputs were read
+
+
+def test_only_the_backup_the_swap_record_names_is_put_back(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    data = tmp_path / "ds"
+    for name in (".ds.old-retired1", ".ds.old-current"):
+        d = tmp_path / name
+        d.mkdir()
+        (d / "manifest.json").write_text(name)
+        (d / ta.PREPARED_FOR).write_text(str(data))
+    os.utime(tmp_path / ".ds.old-retired1", (2e9, 2e9))  # the newer one is not the one
+    ta._recover_dataset(data)
+    assert not data.exists()  # no record: nothing is put back
+    ta._swap_record(data).write_text(".ds.old-current")
+    ta._recover_dataset(data)
+    assert (data / "manifest.json").read_text() == ".ds.old-current"
+    assert not ta._swap_record(data).exists()
+
+
+def test_zip_members_outside_the_folder_are_refused_before_any_cached_copy(tmp_path):
+    import train_archipelago as ta
+
+    zpath = tmp_path / "abo.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("../outside.json", "{}")
+    (tmp_path / "outside.json").write_text("{}")  # a "cached" copy outside the folder
+    with pytest.raises(SystemExit, match="outside the extraction folder"):
+        ta._abo_from_zip(zpath, tmp_path / "extract")
+
+
+def test_export_refuses_outputs_that_collide(tmp_path, monkeypatch):
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch)
+    for out, pt_out in (
+        (deploy / "archipelago.onnx", deploy / "archipelago.onnx"),
+        (deploy / "archipelago.onnx", deploy / "labels_archipelago.txt"),
+    ):
+        args.out, args.pt_out = out, pt_out
+        with pytest.raises(SystemExit, match="three different files"):
+            ta.cmd_export(args)
+    assert (deploy / "archipelago.onnx").read_text() == "OLD"
+
+
+def test_a_failed_publish_puts_the_earlier_files_back(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    finals = [tmp_path / n for n in ("a.pt", "b.txt", "c.onnx")]
+    for f in finals:
+        f.write_text("OLD")
+    staged = []
+    for f in finals:
+        t = tmp_path / f".{f.name}.tmp"
+        t.write_text("NEW")
+        staged.append((t, f))
+    real = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "c.onnx" and Path(src).name.endswith(".tmp"):
+            raise OSError("disk full")
+        return real(src, dst)
+
+    monkeypatch.setattr(ta.os, "replace", replace)
+    with pytest.raises(OSError):
+        ta._publish(staged)
+    monkeypatch.setattr(ta.os, "replace", real)
+    assert [f.read_text() for f in finals] == ["OLD", "OLD", "OLD"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pt", "b.txt", "c.onnx"]
+    for t, f in staged:
+        t.write_text("NEW")
+    ta._publish(staged)
+    assert [f.read_text() for f in finals] == ["NEW", "NEW", "NEW"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pt", "b.txt", "c.onnx"]
+
+
+def test_train_and_export_hold_their_run_folder(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    run = tmp_path / "runs" / "x"
+    held = []
+
+    def step(*a):
+        held.append(str(ad.lock_path(run)) in ad._HELD)
+        code, out = _try_lock_elsewhere(run)  # another process, same --work and run name
+        held.append(code != 0 and "is using this dataset" in out)
+
+    monkeypatch.setattr(ta, "_check_distill", lambda a: None)
+    monkeypatch.setattr(ad, "load_manifest", lambda d: {"images": []})
+    monkeypatch.setattr(ta, "_train_model", step)
+    monkeypatch.setattr(ta, "_export", step)
+    args = argparse.Namespace(data=tmp_path / "ds", work=tmp_path, name="x", weights=None)
+    ta.cmd_train(args)
+    ta.cmd_export(args)
+    assert held == [True, True, True, True] and not ad._HELD
+
+
+def test_a_download_leaves_no_part_file_behind(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    def urlopen(url, timeout):
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(ta.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(ta.time, "sleep", lambda s: None)
+    with pytest.raises(SystemExit, match="download failed"):
+        ta._download("https://example.invalid/x.zip", tmp_path / "x.zip", retries=2)
+    assert list(tmp_path.iterdir()) == []
+    assert ta._part(tmp_path / "a.jpg") != ta._part(tmp_path / "a.jpg")
+    assert ta._part(tmp_path / "a.jpg").suffix == ".jpg"
 
 
 def test_restore_drops_the_harmonize_report(tmp_path):

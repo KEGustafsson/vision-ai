@@ -1041,8 +1041,9 @@ def _try_lock(fd: int) -> bool:
 
 
 @contextlib.contextmanager
-def dataset_lock(out: Path, step: str) -> Iterator[None]:
-    """Hold the dataset for ``step``; refuse at once if another run holds it.
+def dataset_lock(out: Path, step: str, what: str = "this dataset") -> Iterator[None]:
+    """Hold the dataset (or another folder, named by ``what``) for ``step``;
+    refuse at once if another run holds it.
 
     Re-entrant within one process, so ``all`` can hold it across its steps.
     """
@@ -1055,7 +1056,7 @@ def dataset_lock(out: Path, step: str) -> Iterator[None]:
     held = False
     try:
         if not _try_lock(fd):
-            raise SystemExit(f"{out}: {_holder(fd)} is using this dataset; wait for it to finish")
+            raise SystemExit(f"{out}: {_holder(fd)} is using {what}; wait for it to finish")
         held = True
         os.ftruncate(fd, 0)
         os.lseek(fd, 0, os.SEEK_SET)  # msvcrt locks the byte at the start of the file

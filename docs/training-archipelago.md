@@ -326,9 +326,12 @@ and `VISION_MODEL_PT=archipelago.pt` in `.env`.
 
 Switch back by setting `VISION_DETECTOR_MODEL=coco` in `.env` and removing the
 other lines you added (`VISION_MODEL_ENGINE`, `VISION_MODEL_PT`). If you selected
-it in a mounted `config/deepstream.yaml` instead, set `detector.model: coco`
-there again (and undo any other detector setting you changed for it, such as
-`detector.imgsz`), or remove that mount. Then run
+it in a mounted config file instead, set `detector.model: coco` there again and
+undo every other detector setting you changed for it: `detector.imgsz` in
+`config/deepstream.yaml`, and the weights in `config/cpu.yaml`
+(`detector.model_pt: yolo11n.pt`) or `config/jetson.yaml`
+(`detector.model_engine: yolo11n.engine`), since COCO decoding needs COCO
+weights; or remove that mount. Then run
 `docker compose -f <compose-file> up -d`: `restart` keeps the container's old
 environment and mounts, and is enough only after editing a mounted file's
 contents.
