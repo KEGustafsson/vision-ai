@@ -1041,13 +1041,16 @@ def _try_lock(fd: int) -> bool:
 
 
 @contextlib.contextmanager
-def dataset_lock(out: Path, step: str, what: str = "this dataset") -> Iterator[None]:
-    """Hold the dataset (or another folder, named by ``what``) for ``step``;
-    refuse at once if another run holds it.
+def dataset_lock(
+    out: Path, step: str, what: str = "this dataset", lock_file: Optional[Path] = None
+) -> Iterator[None]:
+    """Hold the dataset (or another path, named by ``what``) for ``step``;
+    refuse at once if another run holds it. ``lock_file`` replaces the default
+    lock file beside ``out``.
 
     Re-entrant within one process, so ``all`` can hold it across its steps.
     """
-    path = lock_path(out)
+    path = Path(lock_file) if lock_file else lock_path(out)
     if str(path) in _HELD:
         yield
         return

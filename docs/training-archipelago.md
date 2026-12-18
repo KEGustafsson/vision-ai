@@ -134,7 +134,10 @@ python3 training/train_archipelago.py evaluate --device 0 \
     --model archipelago=training/_archipelago/runs/archipelago/weights/best.pt
 ```
 
-`prepare` reads the zip directly and extracts only the images it uses.
+`prepare` reads the zip directly and extracts only the images it uses, into a
+cache folder of that zip's own under `WORK/aboships-plus/` (a different zip
+never reuses its files; caches from an older version of this script can be
+deleted).
 `harmonize` and `train` can be re-run with other settings without preparing
 again: `harmonize` starts from the labels `prepare` wrote, and `train` uses the
 labels on disk (harmonised once `harmonize` has run). `prepare`, `teacher`,
@@ -148,6 +151,18 @@ the old dataset as it was (one stopped mid-swap is put back by the next
 `prepare`). If `teacher` or `harmonize` stops while rewriting labels or images,
 it leaves `.harmonize_incomplete` in the dataset, and `train` refuses the mixed
 dataset until `harmonize` has been run again to the end.
+
+`prepare` replaces only a dataset it wrote for that `--data` path (it carries
+`.prepared_for` naming it) and refuses an input or `--work` inside `--data`. A
+dataset prepared by an older version of this script has no mark: delete it, or
+add the mark as the error message shows. `teacher`, `train` and `export` also
+lock their run folder (`WORK/runs/<name>`), so runs with other datasets but the
+same `--work` cannot train into or export one checkpoint, and `export` locks
+each file it writes, so two exports to the same place take turns. `export`
+exports, converts and copies one private copy of the checkpoint and prints its
+sha256; `evaluate` scores private copies too and records each model's sha256
+in the report (`weights_sha256`), so a report can be matched to an exported
+`.pt` by hash rather than by file name.
 `teacher` undoes harmonisation (it trains on ABOships' own labels), so run
 `harmonize` after it; `train` says so if the dataset is not harmonised.
 
@@ -324,17 +339,23 @@ runs fine at 640.)
 the compose file, uncomment its mount and set `VISION_DETECTOR_MODEL=archipelago`
 and `VISION_MODEL_PT=archipelago.pt` in `.env`.
 
-Switch back by setting `VISION_DETECTOR_MODEL=coco` in `.env` and removing the
-other lines you added (`VISION_MODEL_ENGINE`, `VISION_MODEL_PT`). If you selected
-it in a mounted config file instead, set `detector.model: coco` there again and
-undo every other detector setting you changed for it: `detector.imgsz` in
-`config/deepstream.yaml`, and the weights in `config/cpu.yaml`
-(`detector.model_pt: yolo11n.pt`) or `config/jetson.yaml`
-(`detector.model_engine: yolo11n.engine`), since COCO decoding needs COCO
-weights; or remove that mount. Then run
-`docker compose -f <compose-file> up -d`: `restart` keeps the container's old
-environment and mounts, and is enough only after editing a mounted file's
-contents.
+Switch back by restoring every detector setting you changed for it, wherever
+you changed it; the selector alone is not enough, since COCO decoding needs
+COCO weights (the torch/TensorRT service refuses to start on a mismatched pair):
+
+- **`.env`**: set `VISION_DETECTOR_MODEL=coco` and remove the
+  `VISION_MODEL_ENGINE` / `VISION_MODEL_PT` lines you added.
+- **A mounted config file**: set `detector.model: coco` and put back the
+  matching settings: `detector.imgsz` in `config/deepstream.yaml`,
+  `detector.model_pt: yolo11n.pt` in `config/cpu.yaml`,
+  `detector.model_engine: yolo11n.engine` in `config/jetson.yaml`. Or remove the
+  mount.
+
+Then apply it. After changing `.env` or the compose file's mounts, run
+`docker compose -f <compose-file> up -d`, which recreates the container with
+them. After changing only the contents of a mounted config file,
+`docker compose -f <compose-file> restart vision-service` is enough (`restart`
+keeps the container's environment and mounts as they were).
 
 To go back to an image older than this support, go back to that release's
 compose file with it. Its configuration does not know `archipelago`, and it

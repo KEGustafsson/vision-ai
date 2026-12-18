@@ -112,13 +112,18 @@ def _download(url: str, dest: Path, retries: int = 4) -> None:
         try:
             with urllib.request.urlopen(url, timeout=60) as r, open(tmp, "wb") as f:
                 shutil.copyfileobj(r, f, 1 << 20)
+                got = f.tell()
+                want = (getattr(r, "headers", None) or {}).get("Content-Length")
+            if want and want.isdigit() and int(want) != got:
+                raise OSError(f"got {got} of {want} bytes")  # a cut-off transfer: retried
             os.replace(tmp, dest)
             return
-        except OSError as e:
-            tmp.unlink(missing_ok=True)
+        except OSError as e:  # only download errors are retried; Ctrl-C stops
             if attempt == retries - 1:
                 raise SystemExit(f"download failed: {url}: {e}")
             time.sleep(2 ** (attempt + 1))
+        finally:
+            tmp.unlink(missing_ok=True)  # gone after a success; removed on any failure
 
 
 def _table(rows: Dict[str, Dict[str, int]]) -> str:
@@ -339,6 +344,8 @@ def _abo_from_zip(zpath: Path, extract_dir: Path):
         if not _member_path(extract_dir, n).is_file():
             _extract(z, n, extract_dir)
 
+    member_of: Dict[Path, str] = {}  # each path handed out -> the zip member it is
+
     def resolve(file_name: str, ann_dir: Path) -> Optional[Path]:
         rel = Path(file_name).as_posix()
         hits = by_base.get(Path(file_name).name, [])
@@ -348,12 +355,16 @@ def _abo_from_zip(zpath: Path, extract_dir: Path):
         else:
             ends = [h for h in hits if h.endswith(rel)]
             pick = ends[0] if len(ends) == 1 else None
-        return _member_path(extract_dir, pick) if pick else None
+        if not pick:
+            return None
+        path = _member_path(extract_dir, pick)
+        member_of[path] = pick
+        return path
 
     def extract(paths: Sequence[Path]) -> None:
         todo = [p for p in paths if not p.is_file()]
         for i, p in enumerate(todo, 1):
-            _extract(z, p.relative_to(extract_dir.resolve()).as_posix(), extract_dir)
+            _extract(z, member_of[p], extract_dir)
             if i % 2000 == 0 or i == len(todo):
                 print(f"  extracted {i}/{len(todo)} ABOships images")
 
@@ -364,7 +375,9 @@ def _abo_from_zip(zpath: Path, extract_dir: Path):
 def _read_abo(args) -> List[ad.ImageRecord]:
     src: Path = args.abo
     if src.is_file() and src.suffix.lower() == ".zip":
-        files, resolve, extract = _abo_from_zip(src, args.abo_extract)
+        # One cache folder per archive (by its path, size and time), so another
+        # ABOships zip never reuses this one's extracted files.
+        files, resolve, extract = _abo_from_zip(src, args.abo_extract / _file_tag(src))
     elif src.is_dir():
         files, resolve, extract = ad.find_coco_jsons(src), ad.image_resolver([src]), None
     else:
@@ -659,10 +672,13 @@ def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
     data = args.data.absolute()
     for d in _ours(data, "preparing"):  # a stopped run's staging folders
         shutil.rmtree(d)
-    if data.exists() and not (data / "manifest.json").is_file() and any(data.iterdir()):
+    if data.is_dir() and not any(data.iterdir()):
+        data.rmdir()  # empty: nothing to keep
+    elif data.exists() and not _prepared_for(data, data):
         raise SystemExit(
-            f"--data {args.data} is not empty and not a dataset prepare "
-            "wrote; refusing to overwrite it"
+            f"--data {args.data} is not a dataset prepare wrote for this path (no "
+            f"{PREPARED_FOR} naming it); refusing to replace it. If an older version "
+            f"of this script prepared it, delete it or run: echo {data} > {data / PREPARED_FOR}"
         )
     data.parent.mkdir(parents=True, exist_ok=True)
     staging = Path(tempfile.mkdtemp(prefix=f".{data.name}.preparing-", dir=data.parent))
@@ -678,8 +694,7 @@ def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
     except BaseException:
         shutil.rmtree(staging)
         raise
-    if data.exists():
-        (data / PREPARED_FOR).write_text(str(data))  # its backup is ours to put back
+    if data.exists():  # marked as ours when it was staged (checked above)
         backup = data.with_name(f".{data.name}.old-{uuid.uuid4().hex[:8]}")
         record = _swap_record(data)
         tmp = _part(record)
@@ -695,7 +710,24 @@ def _replace_dataset(records: List[ad.ImageRecord], args) -> dict:
     return manifest
 
 
+def _check_not_inside_dataset(args) -> None:
+    """Refuse inputs or the work folder inside --data: replacing the dataset
+    would delete them. --data inside --work is the normal layout."""
+    data = os.path.abspath(args.data)
+    for attr in ("work", "coco", "abo", "abo_extract", "lars", "seadronessee"):
+        value = getattr(args, attr, None)
+        if not value:
+            continue
+        path = os.path.abspath(value)
+        if os.path.commonpath([data, path]) == data:
+            raise SystemExit(
+                f"--{attr.replace('_', '-')} {value} is inside --data {args.data}, which "
+                "prepare replaces as a whole; keep it outside"
+            )
+
+
 def cmd_prepare(args) -> None:
+    _check_not_inside_dataset(args)
     with ad.dataset_lock(args.data, "prepare"):  # before reading: a second run stops here
         _recover_dataset(args.data)
         _prepare(args)
@@ -987,15 +1019,30 @@ def _train_model(args, manifest: dict) -> None:
 
 
 # ── export ────────────────────────────────────────────────────────────────────
+def _managed_run(args, weights: Path) -> Optional[str]:
+    """The run name if ``weights`` is a checkpoint under WORK/runs/<run>/."""
+    runs = os.path.abspath(args.work / "runs")
+    path = os.path.abspath(weights)
+    if os.path.commonpath([runs, path]) != runs or path == runs:
+        return None
+    return Path(os.path.relpath(path, runs)).parts[0]
+
+
+def _destination_lock(dest: Path, step: str):
+    """Hold one output file: a lock in the system temp folder keyed by its path,
+    so exports from any --work that write the same file take turns, and the
+    deploy folders get no lock files."""
+    key = hashlib.sha1(os.path.abspath(dest).encode()).hexdigest()[:16]
+    lock_file = Path(tempfile.gettempdir()) / "archipelago-locks" / f"{key}.lock"
+    return ad.dataset_lock(dest, step, "this export destination", lock_file=lock_file)
+
+
 def cmd_export(args) -> None:
-    if args.weights:
-        _export(args, args.weights)
-    else:  # the run's own checkpoint: no training run may replace it meanwhile
-        with _run_lock(args, args.name, "export"):
-            _export(args, args.work / "runs" / args.name / "weights" / "best.pt")
-
-
-def _export(args, weights: Path) -> None:
+    weights = (
+        Path(args.weights)
+        if args.weights
+        else (args.work / "runs" / args.name / "weights" / "best.pt")
+    )
     labels = args.out.parent / "labels_archipelago.txt"
     dests = [Path(os.path.abspath(d)) for d in (args.out, labels, args.pt_out)]
     if len(set(dests)) < 3:
@@ -1003,55 +1050,65 @@ def _export(args, weights: Path) -> None:
             f"--out {args.out}, its labels file {labels.name} and --pt-out {args.pt_out} "
             "must be three different files"
         )
-    model = _yolo(str(weights))
-    names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
-    got = [names[i] for i in sorted(names)]
-    if got != ad.CLASS_NAMES:
-        raise SystemExit(f"{weights} has classes {got}, expected {ad.CLASS_NAMES}")
-    print(f"exporting {weights} (imgsz {args.imgsz})")
-    stock = Path(
-        model.export(format="onnx", opset=12, dynamic=True, simplify=True, imgsz=args.imgsz)
-    )
-    sys.path.insert(0, str(SCRIPTS_DIR))
-    import convert_to_deepstream as conv
+    with contextlib.ExitStack() as held:
+        run = _managed_run(args, weights)
+        if run:  # a training run's own checkpoint: no run may replace it meanwhile
+            held.enter_context(_run_lock(args, run, "export"))
+        for d in sorted(dests):  # the files it publishes, through publication and rollback
+            held.enter_context(_destination_lock(d, "export"))
+        _export(args, weights, labels)
 
-    args.out.parent.mkdir(parents=True, exist_ok=True)
-    # Converted and checked beside --out, then swapped in: a failed export
-    # leaves whatever model was there before untouched.
-    tmp = args.out.with_name(f".{args.out.stem}.exporting{args.out.suffix}")
-    try:
-        n, nc = conv.convert(stock, tmp, force=False, imgsz=args.imgsz)
-        if nc != len(ad.CLASS_NAMES):
-            raise SystemExit(f"exported model has {nc} classes, expected {len(ad.CLASS_NAMES)}")
+
+def _export(args, weights: Path, labels: Path) -> None:
+    args.work.mkdir(parents=True, exist_ok=True)
+    # One private copy of the checkpoint is loaded, exported (its stock ONNX
+    # lands beside it, never beside --out or the original) and copied to
+    # --pt-out, so all three outputs come from the same bytes.
+    with tempfile.TemporaryDirectory(prefix=".export-", dir=args.work) as snap_dir:
+        snap = Path(snap_dir) / "checkpoint.pt"
+        shutil.copyfile(weights, snap)
+        sha = _sha256(snap)
+        model = _yolo(str(snap))
+        names = model.names if isinstance(model.names, dict) else dict(enumerate(model.names))
+        got = [names[i] for i in sorted(names)]
+        if got != ad.CLASS_NAMES:
+            raise SystemExit(f"{weights} has classes {got}, expected {ad.CLASS_NAMES}")
+        print(f"exporting {weights} (sha256 {sha[:12]}…, imgsz {args.imgsz})")
+        stock = Path(
+            model.export(format="onnx", opset=12, dynamic=True, simplify=True, imgsz=args.imgsz)
+        )
+        sys.path.insert(0, str(SCRIPTS_DIR))
+        import convert_to_deepstream as conv
+
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.pt_out.parent.mkdir(parents=True, exist_ok=True)
+        # Each output is written to a temp file of this export's own beside it,
+        # and all three are renamed into place only once every one is complete:
+        # a failed export leaves whatever was there before untouched.
+        staged = [
+            (_part(args.out), args.out),
+            (_part(labels), labels),
+            (_part(args.pt_out), args.pt_out),
+        ]
         try:
-            conv.validate(stock, tmp, imgsz=args.imgsz)
-        except ImportError:
-            print("  (onnxruntime missing: skipped the numeric cross-check)")
-    except BaseException:
-        if tmp.is_file():
-            tmp.unlink()
-        raise
-    # The labels and weights are staged too, and all three are renamed into
-    # place only once every one is complete.
-    args.pt_out.parent.mkdir(parents=True, exist_ok=True)
-    staged = [
-        (tmp, args.out),
-        (labels.with_name(f".{labels.name}.exporting"), labels),
-        (args.pt_out.with_name(f".{args.pt_out.stem}.exporting{args.pt_out.suffix}"), args.pt_out),
-    ]
-    try:
-        staged[1][0].write_text("\n".join(ad.CLASS_NAMES) + "\n")
-        shutil.copyfile(weights, staged[2][0])
-    except BaseException:
-        for t, _ in staged:
-            if t.is_file():
-                t.unlink()
-        raise
-    _publish(list(reversed(staged)))  # the ONNX last: DeepStream's file names the set
+            n, nc = conv.convert(stock, staged[0][0], force=False, imgsz=args.imgsz)
+            if nc != len(ad.CLASS_NAMES):
+                raise SystemExit(f"exported model has {nc} classes, expected {len(ad.CLASS_NAMES)}")
+            try:
+                conv.validate(stock, staged[0][0], imgsz=args.imgsz)
+            except ImportError:
+                print("  (onnxruntime missing: skipped the numeric cross-check)")
+            staged[1][0].write_text("\n".join(ad.CLASS_NAMES) + "\n")
+            shutil.copyfile(snap, staged[2][0])
+        except BaseException:
+            for t, _ in staged:
+                t.unlink(missing_ok=True)
+            raise
+        _publish(list(reversed(staged)))  # the ONNX last: DeepStream's file names the set
     print(f"""
 DeepStream ONNX : {args.out}  ({n} anchors x 6, input {args.imgsz})
 labels          : {labels}
-torch weights   : {args.pt_out}
+torch weights   : {args.pt_out}  (sha256 {sha}, as the checkpoint exported)
 
 Nothing is deployed by export; to use it (see docs/training-archipelago.md):
   DeepStream    copy {args.out.name} to {DEEPSTREAM_DIR.relative_to(REPO_DIR)}/archipelago.onnx
@@ -1067,41 +1124,59 @@ Or export straight there with --out and --pt-out.
 
 
 def _publish(staged: List[tuple]) -> None:
-    """Rename each (temp, final) pair into place. If one fails, the finals
-    already replaced get their previous files back, so the set stays whole."""
-    kept = []  # (copy of the previous file or None, final)
+    """Rename each (temp, final) pair into place. If one fails, every final
+    already replaced gets its previous file back (or is removed if it had
+    none), so the set stays whole; finals not yet replaced are not touched."""
+    backups: Dict[Path, Path] = {}  # final -> a private link to its previous file
+    replaced: List[Path] = []
     try:
         for tmp, final in staged:
-            prev = None
             if final.exists():
-                prev = final.with_name(f".{final.stem}.previous{final.suffix}")
-                prev.unlink(missing_ok=True)
+                prev = final.with_name(f".{final.stem}.{uuid.uuid4().hex}.previous{final.suffix}")
                 try:
-                    os.link(final, prev)  # no copy, and final never goes missing
+                    os.link(final, prev)  # no copy, and never over an existing file
                 except OSError:
                     shutil.copy2(final, prev)
-            kept.append((prev, final))
+                backups[final] = prev
             os.replace(tmp, final)
+            replaced.append(final)
     except BaseException:
-        for prev, final in reversed(kept):
-            if prev and final.exists() and os.path.samefile(prev, final):
-                prev.unlink()  # never replaced (and renaming a hard link onto itself is a no-op)
-            elif prev:
-                os.replace(prev, final)
-            else:
-                final.unlink(missing_ok=True)
+        failed = []
+        for final in reversed(replaced):
+            try:
+                if final in backups:
+                    os.replace(backups.pop(final), final)
+                else:
+                    final.unlink()
+            except OSError as e:  # keep going: restore every other file
+                failed.append(f"{final}: {e}")
+        for prev in backups.values():  # links to finals that were never replaced
+            prev.unlink(missing_ok=True)
         for tmp, _ in staged:
             tmp.unlink(missing_ok=True)
+        if failed:
+            print("could not restore: " + "; ".join(failed), file=sys.stderr)
         raise
-    for prev, _ in kept:
-        if prev:
-            prev.unlink()
+    for prev in backups.values():
+        prev.unlink(missing_ok=True)
 
 
 # ── evaluate ──────────────────────────────────────────────────────────────────
 def cmd_evaluate(args) -> None:
     with ad.dataset_lock(args.data, "evaluate"):  # the split and the report's folder stay put
         _evaluate(args)
+
+
+def _snapshot(weights: str, stack: contextlib.ExitStack) -> Path:
+    """A private copy of a weights file for the life of ``stack``; a stock name
+    such as yolo11n.pt that is not a file here is returned as it is."""
+    src = Path(weights)
+    if not src.is_file():
+        return src
+    snap_dir = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix=".evaluate-")))
+    snap = snap_dir / src.name
+    shutil.copyfile(src, snap)
+    return snap
 
 
 def _evaluate(args) -> None:
@@ -1111,6 +1186,7 @@ def _evaluate(args) -> None:
     gt = {e["original"]: (e["source"], ad.entry_boxes(e)) for e in entries}
     paths = list(gt)
     report = {}
+    revisions = {}
     for spec in args.model:
         name, _, weights = spec.partition("=")
         if name not in cm.MODEL_PGIE_CONFIG or not weights:
@@ -1118,31 +1194,37 @@ def _evaluate(args) -> None:
                 f"--model {spec}: use NAME=WEIGHTS with NAME one of "
                 f"{sorted(cm.MODEL_PGIE_CONFIG)}"
             )
-        model = _yolo(weights)
-        preds: Dict[str, List[ad.Pred]] = {}
-        for i in range(0, len(paths), PREDICT_BATCH):
-            chunk = paths[i : i + PREDICT_BATCH]
-            for path, res in zip(
-                chunk,
-                model.predict(
-                    source=chunk,
-                    imgsz=args.imgsz,
-                    conf=0.01,
-                    iou=0.6,
-                    device=args.device,
-                    verbose=False,
-                    stream=True,
-                    max_det=300,
-                ),
-            ):
-                b = res.boxes
-                preds[path] = [
-                    ad.Pred(cm.label_for_model(name, int(k))[0], float(c), x1, y1, x2, y2)
-                    for (x1, y1, x2, y2), c, k in zip(
-                        b.xyxy.tolist(), b.conf.tolist(), b.cls.tolist()
-                    )
-                ]
-        report[spec] = ad.evaluate(gt, preds, conf=args.conf)
+        # Scored from a private copy, and the report names its sha256: a later
+        # run replacing the file cannot change what was scored, and the report
+        # matches an export (whose .pt is the same bytes) by hash, not by name.
+        with contextlib.ExitStack() as snaps:
+            snap = _snapshot(weights, snaps)
+            revisions[spec] = _sha256(snap) if snap != Path(weights) else None
+            model = _yolo(str(snap))
+            preds: Dict[str, List[ad.Pred]] = {}
+            for i in range(0, len(paths), PREDICT_BATCH):
+                chunk = paths[i : i + PREDICT_BATCH]
+                for path, res in zip(
+                    chunk,
+                    model.predict(
+                        source=chunk,
+                        imgsz=args.imgsz,
+                        conf=0.01,
+                        iou=0.6,
+                        device=args.device,
+                        verbose=False,
+                        stream=True,
+                        max_det=300,
+                    ),
+                ):
+                    b = res.boxes
+                    preds[path] = [
+                        ad.Pred(cm.label_for_model(name, int(k))[0], float(c), x1, y1, x2, y2)
+                        for (x1, y1, x2, y2), c, k in zip(
+                            b.xyxy.tolist(), b.conf.tolist(), b.cls.tolist()
+                        )
+                    ]
+            report[spec] = ad.evaluate(gt, preds, conf=args.conf)
     keys = sorted({k for r in report.values() for k in r})
     metrics = ("n_gt", "ap50", "recall", "precision", "small_recall", "type_acc")
     print(f"\n{args.split} split, {len(entries)} images; recall/precision at conf {args.conf}")
@@ -1157,6 +1239,9 @@ def _evaluate(args) -> None:
             )
             print("    " + f"{spec[:40]:<40}" + cells)
     out = args.out or (args.data / f"evaluation_{args.split}.json")
+    # One key beside the models: each model's weights as scored (None: a stock
+    # model name, which Ultralytics downloads, not a file here).
+    report["weights_sha256"] = revisions
     out.write_text(json.dumps(ad.json_safe(report), indent=1, allow_nan=False))
     print(f"\nwrote {out}")
 
@@ -1181,6 +1266,7 @@ def _all_dataset_steps(args) -> None:
 
 def cmd_all(args) -> None:
     _check_distill(args)
+    _check_not_inside_dataset(args)
     # The dataset and both run folders are held from the COCO selection to the
     # report, so the model is trained, exported and scored on one dataset and
     # one checkpoint, and no other run changes either in between.

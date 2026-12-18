@@ -939,6 +939,7 @@ def test_prepare_clears_a_stale_marker_and_tests_on_the_fixed_coco_split(tmp_pat
     data = tmp_path / "ds"
     data.mkdir()
     (data / "manifest.json").write_text("{}")
+    (data / ta.PREPARED_FOR).write_text(str(data.absolute()))
     (data / ad.HARMONIZE_MARKER).write_text("")
     args = argparse.Namespace(
         abo=tmp_path / "abo", coco=tmp_path / "coco", data=data, limit=0, seed=7, copy=False
@@ -964,7 +965,14 @@ def test_prepare_clears_a_stale_marker_and_tests_on_the_fixed_coco_split(tmp_pat
 
 
 def _export_setup(tmp_path, monkeypatch, nc=5, valid=True):
+    import tempfile
+
     import train_archipelago as ta
+
+    # Export's destination locks live in the system temp folder: keep the
+    # tests' there (child processes included) out of the real one.
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
     stock = tmp_path / "best.onnx"
     stock.write_text("stock")
@@ -1071,11 +1079,14 @@ def test_evaluate_writes_strict_json(tmp_path, monkeypatch):
     model = types.SimpleNamespace(
         predict=lambda source, **kw: [types.SimpleNamespace(boxes=boxes) for _ in source]
     )
-    monkeypatch.setattr(ta, "_yolo", lambda w: model)
+    loaded = []
+    monkeypatch.setattr(ta, "_yolo", lambda w: loaded.append(w) or model)
+    weights = tmp_path / "w.pt"
+    weights.write_bytes(b"WEIGHTS")
     args = argparse.Namespace(
         data=data,
         split="test",
-        model=["archipelago=w.pt"],
+        model=[f"archipelago={weights}", "coco=yolo11n.pt"],
         imgsz=768,
         device="cpu",
         conf=0.35,
@@ -1087,7 +1098,13 @@ def test_evaluate_writes_strict_json(tmp_path, monkeypatch):
     def strict(c):
         raise ValueError(f"not JSON: {c}")
 
-    report = json.loads(text, parse_constant=strict)["archipelago=w.pt"]
+    whole = json.loads(text, parse_constant=strict)
+    report = whole[f"archipelago={weights}"]
+    assert whole["weights_sha256"] == {
+        f"archipelago={weights}": ta._sha256(weights),  # the bytes scored
+        "coco=yolo11n.pt": None,  # a stock name, not a file here
+    }
+    assert loaded[0] != str(weights) and loaded[1] == "yolo11n.pt"  # scored a private copy
     assert report["abo/vessel"]["recall"] == 1.0
     assert report["abo/buoy"]["ap50"] is None and report["abo/buoy"]["n_gt"] == 0
 
@@ -1674,17 +1691,23 @@ def test_export_refuses_outputs_that_collide(tmp_path, monkeypatch):
     assert (deploy / "archipelago.onnx").read_text() == "OLD"
 
 
-def test_a_failed_publish_puts_the_earlier_files_back(tmp_path, monkeypatch):
-    import train_archipelago as ta
-
-    finals = [tmp_path / n for n in ("a.pt", "b.txt", "c.onnx")]
-    for f in finals:
-        f.write_text("OLD")
+def _staged(tmp_path, names=("a.pt", "b.txt", "c.onnx")):
+    finals = [tmp_path / n for n in names]
     staged = []
     for f in finals:
         t = tmp_path / f".{f.name}.tmp"
         t.write_text("NEW")
         staged.append((t, f))
+    return finals, staged
+
+
+def test_a_failed_publish_puts_back_only_what_it_replaced(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    finals, staged = _staged(tmp_path)
+    finals[0].write_text("OLD")  # b.txt is new to this folder; c.onnx is never reached
+    finals[2].write_text("OLD")
+    (tmp_path / ".c.previous.onnx").write_text("someone's")  # a backup-like name: kept
     real = os.replace
 
     def replace(src, dst):
@@ -1696,17 +1719,158 @@ def test_a_failed_publish_puts_the_earlier_files_back(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         ta._publish(staged)
     monkeypatch.setattr(ta.os, "replace", real)
-    assert [f.read_text() for f in finals] == ["OLD", "OLD", "OLD"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pt", "b.txt", "c.onnx"]
+    assert finals[0].read_text() == "OLD" and not finals[1].exists()
+    assert finals[2].read_text() == "OLD"
+    assert sorted(p.name for p in tmp_path.iterdir()) == [".c.previous.onnx", "a.pt", "c.onnx"]
     for t, f in staged:
         t.write_text("NEW")
     ta._publish(staged)
     assert [f.read_text() for f in finals] == ["NEW", "NEW", "NEW"]
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["a.pt", "b.txt", "c.onnx"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        ".c.previous.onnx",
+        "a.pt",
+        "b.txt",
+        "c.onnx",
+    ]
+
+
+def test_a_failed_restore_does_not_stop_the_others(tmp_path, monkeypatch, capsys):
+    import train_archipelago as ta
+
+    finals, staged = _staged(tmp_path)
+    for f in finals:
+        f.write_text("OLD")
+    real = os.replace
+
+    def replace(src, dst):
+        if Path(dst).name == "c.onnx" and Path(src).name.endswith(".tmp"):
+            raise OSError("disk full")
+        if Path(dst).name == "a.pt" and ".previous" in Path(src).name:
+            raise OSError("read-only")  # a.pt cannot be put back
+        return real(src, dst)
+
+    monkeypatch.setattr(ta.os, "replace", replace)
+    with pytest.raises(OSError, match="disk full"):
+        ta._publish(staged)
+    assert finals[1].read_text() == "OLD" and finals[2].read_text() == "OLD"
+    assert "could not restore" in capsys.readouterr().err
+    kept = [p for p in tmp_path.iterdir() if ".previous" in p.name]
+    assert len(kept) == 1 and kept[0].read_text() == "OLD"  # a.pt's old file, left to restore
+
+
+def test_export_reads_one_private_copy_and_keeps_out_when_names_clash(tmp_path, monkeypatch):
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch, valid=False)
+    weights = deploy / "archipelago.pt"  # the checkpoint beside --out, same stem
+    loaded = []
+
+    def yolo(w):
+        loaded.append(w)
+
+        def export(**kw):  # Ultralytics writes the stock ONNX beside the weights
+            stock = Path(w).with_suffix(".onnx")
+            stock.write_text("stock")
+            return str(stock)
+
+        return types.SimpleNamespace(names=dict(enumerate(ad.CLASS_NAMES)), export=export)
+
+    monkeypatch.setattr(ta, "_yolo", yolo)
+    args.weights = weights
+    with pytest.raises(SystemExit):
+        ta.cmd_export(args)
+    assert (deploy / "archipelago.onnx").read_text() == "OLD"  # not the stock export
+    assert Path(loaded[0]).parent != deploy and not Path(loaded[0]).exists()  # private, gone
+
+
+def test_export_of_a_named_runs_checkpoint_holds_that_run(tmp_path, monkeypatch):
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch)
+    ckpt = tmp_path / "runs" / "other" / "weights" / "best.pt"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_text("NEWPT")
+    args.weights = ckpt
+    held = []
+    run = tmp_path / "runs" / "other"
+    monkeypatch.setattr(
+        ta, "_export", lambda a, w, labels: held.append(str(ad.lock_path(run)) in ad._HELD)
+    )
+    ta.cmd_export(args)
+    assert held == [True] and not ad._HELD
+    assert ta._managed_run(args, ckpt) == "other"
+    assert ta._managed_run(args, tmp_path / "elsewhere.pt") is None
+
+
+def test_two_exports_to_one_place_take_turns(tmp_path, monkeypatch):
+    import subprocess
+
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch)
+    holder = subprocess.Popen(
+        [
+            sys.executable,
+            "-c",
+            "import sys, time; sys.path.insert(0, sys.argv[1]); import train_archipelago as ta\n"
+            "from pathlib import Path\n"
+            "with ta._destination_lock(Path(sys.argv[2]), 'export'):\n"
+            "    print('held', flush=True); time.sleep(30)",
+            str(TRAINING),
+            str(deploy / "archipelago.pt"),
+        ],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        with pytest.raises(SystemExit, match="is using this export destination"):
+            ta.cmd_export(args)
+        assert (deploy / "archipelago.onnx").read_text() == "OLD"
+    finally:
+        holder.kill()
+        holder.wait()
+    ta.cmd_export(args)  # free again
+    assert (deploy / "archipelago.onnx").read_text() == "NEW"
+
+
+def test_prepare_replaces_only_its_own_dataset_and_keeps_inputs_out_of_it(tmp_path, monkeypatch):
+    data = tmp_path / "ds"
+    ta, args = _prepare_args(tmp_path, monkeypatch, data)
+    data.mkdir()
+    (data / "manifest.json").write_text("{}")  # a manifest alone proves nothing
+    with pytest.raises(SystemExit, match="not a dataset prepare wrote"):
+        ta.cmd_prepare(args)
+    assert (data / "manifest.json").read_text() == "{}"
+    (data / "manifest.json").unlink()
+    ta.cmd_prepare(args)  # an empty folder is fine
+    assert _dataset_keys(data) == ["abo_old"]
+    for attr, inside in (("work", data), ("coco", data / "coco"), ("abo_extract", data / "x")):
+        bad = argparse.Namespace(**{**vars(args), attr: inside})
+        with pytest.raises(SystemExit, match="inside --data"):
+            ta.cmd_prepare(bad)
+    args.work = tmp_path  # --data inside --work is the normal layout
+    ta.cmd_prepare(args)
+
+
+def test_each_aboships_zip_gets_its_own_cache_and_members_keep_their_names(tmp_path):
+    import train_archipelago as ta
+
+    zips = []
+    for i in range(2):
+        z = tmp_path / f"abo{i}.zip"
+        with zipfile.ZipFile(z, "w") as f:
+            f.writestr("ann/a.json", "{}")
+            f.writestr("deep/dir/img.png", f"image {i}")
+        zips.append(z)
+    caches = {ta._file_tag(z) for z in zips}
+    assert len(caches) == 2  # one cache folder per archive
+    files, resolve, extract = ta._abo_from_zip(zips[1], tmp_path / "cache")
+    path = resolve("img.png", tmp_path)
+    extract([path])
+    assert path.read_text() == "image 1" and path.parent.name == "dir"
 
 
 def test_train_and_export_hold_their_run_folder(tmp_path, monkeypatch):
+    import tempfile
+
     import train_archipelago as ta
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))  # export's destination locks
 
     run = tmp_path / "runs" / "x"
     held = []
@@ -1720,25 +1884,86 @@ def test_train_and_export_hold_their_run_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(ad, "load_manifest", lambda d: {"images": []})
     monkeypatch.setattr(ta, "_train_model", step)
     monkeypatch.setattr(ta, "_export", step)
-    args = argparse.Namespace(data=tmp_path / "ds", work=tmp_path, name="x", weights=None)
+    args = argparse.Namespace(
+        data=tmp_path / "ds",
+        work=tmp_path,
+        name="x",
+        weights=None,
+        out=tmp_path / "export" / "archipelago.onnx",
+        pt_out=tmp_path / "export" / "archipelago.pt",
+    )
     ta.cmd_train(args)
     ta.cmd_export(args)
     assert held == [True, True, True, True] and not ad._HELD
 
 
-def test_a_download_leaves_no_part_file_behind(tmp_path, monkeypatch):
+class _Response:
+    """urlopen's response: ``body`` read in one go, then ``fail`` raised if set."""
+
+    def __init__(self, body, length=None, fail=None):
+        self.chunks = [body] + ([fail] if fail else [])
+        self.headers = {"Content-Length": str(length)} if length is not None else {}
+
+    def read(self, n=-1):
+        if not self.chunks:
+            return b""
+        c = self.chunks.pop(0)
+        if isinstance(c, BaseException):
+            raise c
+        return c
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _download_with(monkeypatch, responses):
     import train_archipelago as ta
 
+    calls = []
+
     def urlopen(url, timeout):
-        raise OSError("connection reset")
+        calls.append(url)
+        return responses.pop(0)
 
     monkeypatch.setattr(ta.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(ta.time, "sleep", lambda s: None)
+    return ta, calls
+
+
+def test_a_failed_download_leaves_no_part_file_behind(tmp_path, monkeypatch):
+    ta, calls = _download_with(
+        monkeypatch,
+        [_Response(b"half", fail=OSError("connection reset")) for _ in range(2)],
+    )
     with pytest.raises(SystemExit, match="download failed"):
         ta._download("https://example.invalid/x.zip", tmp_path / "x.zip", retries=2)
-    assert list(tmp_path.iterdir()) == []
+    assert len(calls) == 2 and list(tmp_path.iterdir()) == []
     assert ta._part(tmp_path / "a.jpg") != ta._part(tmp_path / "a.jpg")
     assert ta._part(tmp_path / "a.jpg").suffix == ".jpg"
+
+
+def test_a_cut_off_download_is_retried_and_only_a_whole_one_kept(tmp_path, monkeypatch):
+    ta, calls = _download_with(
+        monkeypatch, [_Response(b"half", length=8), _Response(b"complete", length=8)]
+    )
+    ta._download("https://example.invalid/x.zip", tmp_path / "x.zip", retries=2)
+    assert len(calls) == 2 and (tmp_path / "x.zip").read_bytes() == b"complete"
+    assert [p.name for p in tmp_path.iterdir()] == ["x.zip"]
+    ta, calls = _download_with(monkeypatch, [_Response(b"no length header")])
+    ta._download("https://example.invalid/y.zip", tmp_path / "y.zip", retries=1)
+    assert (tmp_path / "y.zip").read_bytes() == b"no length header"
+
+
+def test_ctrl_c_during_a_download_stops_and_leaves_nothing(tmp_path, monkeypatch):
+    ta, calls = _download_with(
+        monkeypatch, [_Response(b"half", fail=KeyboardInterrupt()), _Response(b"x")]
+    )
+    with pytest.raises(KeyboardInterrupt):
+        ta._download("https://example.invalid/x.zip", tmp_path / "x.zip", retries=3)
+    assert len(calls) == 1 and list(tmp_path.iterdir()) == []  # not retried
 
 
 def test_restore_drops_the_harmonize_report(tmp_path):
