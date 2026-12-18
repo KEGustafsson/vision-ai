@@ -313,11 +313,11 @@ out of the Docker build context): you copy it in. `archipelago.onnx` and
 `vision-service/deepstream/` and `vision-service/models/`.
 
 **Upgrade the Signal K plugin first.** Archipelago reports vessels as `boat`,
-`sailboat` and `ship`, not `vessel`. An older plugin, with its default
-object-type selection (person, vessel, buoy), drops all three before collision
-and dark-target alerting, even though the boxes still show on the container's
-video overlay. Install the plugin from the same release as the container (or
-newer) before selecting `archipelago`. A healthy container and a working
+`sailboat` and `ship`, not `vessel`. A plugin older than 0.2.0, with its
+default object-type selection (person, vessel, buoy), drops all three before
+collision and dark-target alerting, even though the boxes still show on the
+container's video overlay. Install plugin 0.2.0 or newer, from the same
+release as the container or a newer one, before selecting `archipelago`. A healthy container and a working
 overlay do not prove the switch worked, and neither does
 `vision.<camera>.targetCount` (it counts every target, a buoy too). With a
 boat in view, find that boat in the plugin's target list (the Vision-AI

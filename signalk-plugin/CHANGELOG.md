@@ -4,6 +4,26 @@ All notable changes to `signalk-vision-ai` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
+## [0.2.0]
+
+Pairs with the vision-service release that adds the archipelago model
+(COCO + ABOships-PLUS, `detector.model: archipelago`). Use 0.2.0 or newer
+before selecting that model: older plugins drop all of its vessels.
+
+### Changed
+
+- The "Vessel" object type now means any vessel. It also admits the subtypes
+  `boat`, `sailboat`, `ship`, `speedboat` and `warship`, so models that
+  never report the literal `vessel` (archipelago, marine-surveillance) still
+  feed collision and dark-target alerting with the default selection
+  (person, vessel, buoy). A subtype selected without "Vessel" still filters
+  exactly, and an empty selection still means everything. The container
+  applies the same rule (`app/detector/classmap.py`).
+- "Ship" can be selected as an object type.
+- The plugin no longer warns that the archipelago model cannot produce
+  "Vessel", and the man-overboard note names both models that detect
+  people (COCO and archipelago).
+
 ## [0.1.0]
 
 First pre-release, the first version published to npm and the Signal K App Store.
@@ -40,4 +60,5 @@ First pre-release, the first version published to npm and the Signal K App Store
 - Prebuilt vision-service images on GHCR and compose files that pull them,
   published with each GitHub Release (`docs/release.md`).
 
+[0.2.0]: https://github.com/KEGustafsson/vision-ai/releases/tag/v0.2.0
 [0.1.0]: https://github.com/KEGustafsson/vision-ai/releases/tag/v0.1.0

@@ -44,12 +44,12 @@ always points at its own version.
 
 The steps are the same for every variant: download its compose file, save
 the camera addresses, and start it. Run them on the computer that has the
-GPU and can reach the cameras. Replace `0.1.0` with the plugin's version
+GPU and can reach the cameras. Replace `0.2.0` with the plugin's version
 (shown in the Signal K App Store):
 
 ```bash
 mkdir -p ~/vision-ai && cd ~/vision-ai
-curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.1.0/docker-compose.deepstream.yml
+curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
 ```
 
 ```bash
