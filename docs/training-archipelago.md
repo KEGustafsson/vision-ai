@@ -334,13 +334,12 @@ compares each ONNX with the one its cached TensorRT engine was built from
 so the new model is what runs; never keep an old engine by hand.
 
 That comparison needs the record. Where there is none yet (the first start
-with this version, or an earlier start could not write it; the log then says
-`cannot record`), the service can only compare file times: it removes an
-engine older than its ONNX and keeps one that is newer. A replacement ONNX
-copied with its original, older time would keep the old engine, and its hash
-would be recorded as if the engine were built from it. So when you replace an
-ONNX that has no `.<model>.onnx.sha256` beside it, remove its engine yourself
-before restarting (the commands below).
+with this version, or the record was deleted), the service can only compare
+file times: it removes an engine older than its ONNX and keeps one that is
+newer. A replacement ONNX copied with its original, older time would keep the
+old engine, and its hash would be recorded as if the engine were built from
+it. So when you replace an ONNX that has no `.<model>.onnx.sha256` beside it,
+remove its engine yourself before restarting (the commands below).
 
 If the check fails for a model, the service logs why and still starts any
 other model, but refuses to start that one until the cause is fixed:
@@ -349,29 +348,37 @@ other model, but refuses to start that one until the cause is fixed:
   for the container, or copy in a good ONNX again. Removing the engine does
   not help: the engine is checked against the ONNX.
 - **`cannot remove <engine>`**: an outdated engine could not be deleted.
-  Remove it, or make the folder writable for the container (UID 10001).
+- **`cannot record <record>`**: the record could not be updated. An engine
+  built now would stay tied to the record's older ONNX, so that file, copied
+  back later, would run this one's engine.
 
-Where the files are depends on the install:
+For the last two, remove the model's engine and make the folder writable for
+the container (UID 10001). Where the files are depends on the install:
 
 - **Source build** (bind-mounted `vision-service/deepstream/`): remove
-  `vision-service/deepstream/<model>.onnx_b*.engine` on the host, or run
-  `vision-service/scripts/fix_host_permissions.sh` to fix the folder. Then
-  restart the service.
-- **Release images** (the `deepstream` named volume): the host has no such
-  folder and `fix_host_permissions.sh` does not reach the volume. Use a
-  one-off root container on the same volume, then restart (here for
-  `archipelago`):
+  `vision-service/deepstream/<model>.onnx_b*.engine` on the host, and run
+  `vision-service/scripts/fix_host_permissions.sh`, which gives UID 10001
+  read and write access to the folder and its files (an unreadable ONNX
+  included). Then restart the service.
+- **Release images** (a named volume): the host has no such folder and
+  `fix_host_permissions.sh` does not reach the volume. Use a one-off root
+  container on the same volume, then restart. Use the compose file of your
+  install for both commands: `docker-compose.deepstream.yml` (Orin, volume
+  `vision-ai-deepstream`) or `docker-compose.deepstream-xavier.yml` (Xavier,
+  volume `vision-ai-deepstream-xavier`). Here for `archipelago` on Orin:
 
   ```bash
   docker compose -f docker-compose.deepstream.yml run --rm --no-deps --user root \
     --entrypoint sh vision-service -c \
-    'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*.engine &&
-     chown -R 10001 /opt/vision-service/deepstream'
+    'cd /opt/vision-service/deepstream &&
+     rm -f archipelago.onnx_b*.engine .archipelago.onnx.sha256.tmp &&
+     chown -R 10001 . && chmod -R u+rwX .'
   docker compose -f docker-compose.deepstream.yml restart vision-service
   ```
 
-  The `chown` also makes an unreadable ONNX readable again. To replace the
-  ONNX itself, copy it in with `docker compose ... cp` as above.
+  `chown` and `chmod` together make every file there readable and writable
+  for the container, an ONNX with no permissions at all included. To replace
+  the ONNX itself, copy it in with `docker compose ... cp` as above.
 
 The first start builds the TensorRT engine (minutes). Export at the
 `detector.imgsz` the container uses (768; `export --imgsz`). Instead of `.env`

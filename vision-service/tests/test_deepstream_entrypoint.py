@@ -253,3 +253,23 @@ def test_a_clean_start_names_no_model(tmp_path):
     r = _run_with(t, tmp_path)
     assert r.returncode == 0, r.stderr
     assert "stale=[]" in r.stdout
+
+
+def test_a_record_that_cannot_be_written_stops_that_model(tmp_path):
+    t = _tree(tmp_path)
+    _model(t["vol"], "A\n")
+    assert _run(t, sync=False).returncode == 0  # records A's hash
+    record = t["vol"] / ".archipelago.onnx.sha256"
+    old = record.read_text()
+    (t["vol"] / "archipelago.onnx").write_text("B\n")  # A replaced by B
+    real_mv = shutil.which("mv")
+    r = _run_with(t, tmp_path, mv=f'case "$*" in *.sha256*) exit 1;; esac; exec {real_mv} "$@"')
+    assert r.returncode == 0, r.stderr
+    # A's engine is gone, but the record still names A: were B allowed to build
+    # an engine now, A copied back later would match and run B's engine
+    assert not (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").exists()
+    assert record.read_text() == old
+    assert "archipelago.onnx" in r.stdout.split("stale=[", 1)[1].split("]")[0].split()
+    assert "cannot record" in r.stderr
+    r = _run_with(t, tmp_path, mv=f'exec {real_mv} "$@"')  # writable again
+    assert "stale=[]" in r.stdout and record.read_text() != old
