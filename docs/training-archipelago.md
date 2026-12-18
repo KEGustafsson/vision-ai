@@ -136,14 +136,17 @@ python3 training/train_archipelago.py evaluate --device 0 \
 
 `prepare` reads the zip directly and extracts only the images it uses.
 `harmonize` and `train` can be re-run with other settings without preparing
-again: each starts from the labels `prepare` wrote. `prepare`, `teacher`,
-`harmonize` and `train` lock the dataset while they use it (an operating-system
-lock on `.dataset.lock` beside it; `all` holds it from `prepare` to the end of
-`train`): a second run refuses to start while one holds it, and the lock goes
-when a run ends, however it ends. `prepare` writes the new dataset beside the
-old one and swaps it in, so a stopped `prepare` leaves the old dataset as it
-was. If `teacher` or `harmonize` stops while rewriting labels or images, it
-leaves `.harmonize_incomplete` in the dataset, and `train` refuses the mixed
+again: `harmonize` starts from the labels `prepare` wrote, and `train` uses the
+labels on disk (harmonised once `harmonize` has run). `prepare`, `teacher`,
+`harmonize`, `train` and `evaluate` lock the dataset while they use it (an
+operating-system lock on `.dataset.lock` beside it; `all` holds it from the COCO
+selection to the evaluation report, so the model is trained and scored on one
+dataset): a second run refuses to start while one holds it, and the lock goes
+when a run ends, however it ends. `prepare` writes the new dataset into a
+hidden folder beside the old one and swaps it in, so a stopped `prepare` leaves
+the old dataset as it was (one stopped mid-swap is put back by the next
+`prepare`). If `teacher` or `harmonize` stops while rewriting labels or images,
+it leaves `.harmonize_incomplete` in the dataset, and `train` refuses the mixed
 dataset until `harmonize` has been run again to the end.
 `teacher` undoes harmonisation (it trains on ABOships' own labels), so run
 `harmonize` after it; `train` says so if the dataset is not harmonised.
@@ -321,12 +324,20 @@ runs fine at 640.)
 the compose file, uncomment its mount and set `VISION_DETECTOR_MODEL=archipelago`
 and `VISION_MODEL_PT=archipelago.pt` in `.env`.
 
-Switch back by removing the lines from `.env`. If you selected it in a mounted
-`config/deepstream.yaml` instead, set `detector.model: coco` there again (and
-undo any other detector setting you changed for it, such as `detector.imgsz`),
-or remove that mount, then restart. Do that before going back to an image older
-than this support: its configuration does not know `archipelago` and the
-service refuses to start rather than falling back to COCO.
+Switch back by setting `VISION_DETECTOR_MODEL=coco` in `.env` and removing the
+other lines you added (`VISION_MODEL_ENGINE`, `VISION_MODEL_PT`). If you selected
+it in a mounted `config/deepstream.yaml` instead, set `detector.model: coco`
+there again (and undo any other detector setting you changed for it, such as
+`detector.imgsz`), or remove that mount. Then run
+`docker compose -f <compose-file> up -d`: `restart` keeps the container's old
+environment and mounts, and is enough only after editing a mounted file's
+contents.
+
+To go back to an image older than this support, go back to that release's
+compose file with it. Its configuration does not know `archipelago`, and it
+reads an empty `VISION_DETECTOR_MODEL` (which the newer compose files pass when
+the line is gone) as a setting; either way the service refuses to start rather
+than falling back to COCO.
 
 ## Licences
 

@@ -1010,6 +1010,21 @@ def test_a_failed_export_keeps_the_old_model(tmp_path, monkeypatch, nc, valid):
     assert sorted(p.name for p in deploy.iterdir()) == ["archipelago.onnx", "archipelago.pt"]
 
 
+def test_a_failed_weights_copy_publishes_none_of_the_export(tmp_path, monkeypatch):
+    ta, args, deploy = _export_setup(tmp_path, monkeypatch)
+
+    def copy(src, dst):
+        Path(dst).write_text("PART")
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ta.shutil, "copyfile", copy)
+    with pytest.raises(OSError):
+        ta.cmd_export(args)
+    assert (deploy / "archipelago.onnx").read_text() == "OLD"
+    assert (deploy / "archipelago.pt").read_text() == "OLDPT"
+    assert sorted(p.name for p in deploy.iterdir()) == ["archipelago.onnx", "archipelago.pt"]
+
+
 def test_a_checked_export_replaces_the_model(tmp_path, monkeypatch):
     ta, args, deploy = _export_setup(tmp_path, monkeypatch)
     ta.cmd_export(args)
@@ -1387,20 +1402,38 @@ def test_a_teacher_stopped_during_restore_leaves_a_dataset_train_refuses(tmp_pat
 
 
 def _prepare_args(tmp_path, monkeypatch, data):
+    """prepare with one ABOships image; set ``args.key`` to change the image it reads."""
     import train_archipelago as ta
 
-    rec = ad.ImageRecord("abo_a", "abo", tmp_path / "a.jpg", 10, 10, [])
-    rec.split, rec.group = "train", "a"
-    (tmp_path / "a.jpg").write_bytes(b"x")
-    monkeypatch.setattr(ta, "_read_abo", lambda a: [rec])
+    def read_abo(a):
+        (tmp_path / f"{a.key}.jpg").write_bytes(a.key.encode())
+        rec = ad.ImageRecord(a.key, "abo", tmp_path / f"{a.key}.jpg", 10, 10, [])
+        rec.split, rec.group = "train", a.key
+        return [rec]
+
+    monkeypatch.setattr(ta, "_read_abo", read_abo)
     monkeypatch.setattr(ta, "_coco_records", lambda coco, keep=None, must_exist=True: {})
     monkeypatch.setattr(ta, "COCO_SETS", [])
     monkeypatch.setattr(ta, "COCO_RECIPE", tmp_path / "none.json")
     monkeypatch.setattr(ta, "_select", lambda recs, a: {})
     monkeypatch.setattr(ad, "fix_image_sizes", lambda recs: 0)
     return ta, argparse.Namespace(
-        abo=tmp_path / "abo", coco=tmp_path / "coco", data=data, limit=0, seed=0, copy=False
+        abo=tmp_path / "abo",
+        coco=tmp_path / "coco",
+        data=data,
+        limit=0,
+        seed=0,
+        copy=False,
+        key="abo_old",
     )
+
+
+def _dataset_keys(data):
+    return sorted(p.stem for p in (data / "images/train").iterdir())
+
+
+def _hidden(tmp_path):
+    return sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".ds"))
 
 
 def test_a_stopped_prepare_keeps_the_old_dataset_and_a_held_one_is_refused(tmp_path, monkeypatch):
@@ -1414,15 +1447,21 @@ def test_a_stopped_prepare_keeps_the_old_dataset_and_a_held_one_is_refused(tmp_p
 
     def stopped(records, out, **kw):
         real(records, out, **kw)
+        assert "path: " + str(data) in (Path(out) / "data.yaml").read_text()  # before the swap
         raise KeyboardInterrupt  # files written, swap not reached
 
     monkeypatch.setattr(ad, "write_dataset", stopped)
+    args.key = "abo_new"
     with pytest.raises(KeyboardInterrupt):
         ta.cmd_prepare(args)
     assert (data / "manifest.json").read_text() == old
+    assert _dataset_keys(data) == ["abo_old"]  # nothing rewritten in place
+    assert (data / "labels/train/abo_old.txt").is_file()
+    assert not (data / "labels/train/abo_new.txt").exists()
     monkeypatch.setattr(ad, "write_dataset", real)
-    ta.cmd_prepare(args)  # the stopped run's staging folder is cleared, not refused
-    assert sorted(p.name for p in tmp_path.iterdir() if p.name.startswith(".ds")) == [".ds.lock"]
+    ta.cmd_prepare(args)
+    assert _dataset_keys(data) == ["abo_new"]
+    assert _hidden(tmp_path) == [".ds.lock"]
 
     import subprocess
 
@@ -1441,12 +1480,124 @@ def test_a_stopped_prepare_keeps_the_old_dataset_and_a_held_one_is_refused(tmp_p
     )
     try:
         assert holder.stdout.readline().strip() == "held"
+        reads = []
+        monkeypatch.setattr(ta, "_read_abo", lambda a: reads.append(a) or [])
         with pytest.raises(SystemExit, match="train \\(pid .* is using this dataset"):
             ta.cmd_prepare(args)
-        assert (data / "manifest.json").read_text() == old
+        assert reads == []  # refused before reading any input
+        assert _dataset_keys(data) == ["abo_new"]
     finally:
         holder.kill()
         holder.wait()
+
+
+def test_a_prepare_stopped_mid_swap_is_put_back_and_others_folders_are_left(tmp_path, monkeypatch):
+    data = tmp_path / "ds"
+    ta, args = _prepare_args(tmp_path, monkeypatch, data)
+    ta.cmd_prepare(args)
+    for name in (".ds.old", ".ds.preparing", ".ds.old-12345678"):  # not prepare's
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "keep.txt").write_text("someone else's")
+
+    real_rename = Path.rename
+
+    def rename(self, target):
+        if self.name.startswith(".ds.preparing-"):
+            raise KeyboardInterrupt  # the old dataset moved aside, the new one not yet in
+        return real_rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", rename)
+    args.key = "abo_new"
+    with pytest.raises(KeyboardInterrupt):
+        ta.cmd_prepare(args)
+    assert not data.exists()
+    monkeypatch.setattr(Path, "rename", real_rename)
+
+    real = ad.write_dataset
+
+    def fails(records, out, **kw):
+        real(records, out, **kw)
+        raise OSError("disk full")
+
+    monkeypatch.setattr(ad, "write_dataset", fails)
+    with pytest.raises(OSError):
+        ta.cmd_prepare(args)  # the retry fails too: the old dataset is back regardless
+    assert _dataset_keys(data) == ["abo_old"]
+    assert _hidden(tmp_path) == [".ds.lock", ".ds.old", ".ds.old-12345678", ".ds.preparing"]
+    for name in (".ds.old", ".ds.preparing", ".ds.old-12345678"):
+        assert (tmp_path / name / "keep.txt").read_text() == "someone else's"
+
+
+def test_all_holds_the_lock_from_the_coco_selection_to_the_report(tmp_path, monkeypatch):
+    import train_archipelago as ta
+
+    data = tmp_path / "ds"
+    held, seen = [], {}
+
+    def step(name, result=None):
+        def run(a):
+            held.append((name, str(ad.lock_path(data)) in ad._HELD))
+            return result
+
+        return run
+
+    monkeypatch.setattr(ta, "cmd_fetch_coco", step("fetch", {"val2017": {"coco_1"}}))
+    monkeypatch.setattr(ta, "cmd_prepare", lambda a: seen.update(keep=a.coco_keep))
+    for name in ("cmd_teacher", "cmd_harmonize", "cmd_train", "cmd_export", "cmd_evaluate"):
+        monkeypatch.setattr(ta, name, step(name))
+    monkeypatch.setattr(ta, "_check_distill", lambda a: None)
+    args = argparse.Namespace(
+        data=data,
+        work=tmp_path,
+        name="x",
+        teacher_model="t.pt",
+        teacher_epochs=1,
+        coco_baseline="c.pt",
+    )
+    ta.cmd_all(args)
+    assert all(h for _, h in held) and [n for n, _ in held][-1] == "cmd_evaluate"
+    assert seen["keep"] == {"val2017": {"coco_1"}}  # its own selection, not selection.json
+    assert not ad._HELD
+
+
+def test_a_failed_lock_setup_closes_the_file(tmp_path, monkeypatch):
+    real_write = os.write
+
+    def write(fd, b):
+        raise OSError("no space")
+
+    monkeypatch.setattr(os, "write", write)
+    with pytest.raises(OSError, match="no space"):
+        with ad.dataset_lock(tmp_path / "ds", "train"):
+            pass
+    monkeypatch.setattr(os, "write", real_write)
+    assert not ad._HELD
+    code, out = _try_lock_elsewhere(tmp_path / "ds")  # a leaked descriptor would still hold it
+    assert code == 0, out
+
+
+def test_the_holder_message_survives_an_unreadable_lock_file(monkeypatch):
+    def read(fd, n):
+        raise PermissionError("locked region")
+
+    monkeypatch.setattr(os, "read", read)
+    assert ad._holder(0) == "another run"
+
+
+def test_zip_members_are_extracted_whole_and_only_inside_the_folder(tmp_path):
+    import train_archipelago as ta
+
+    zpath = tmp_path / "a.zip"
+    with zipfile.ZipFile(zpath, "w") as z:
+        z.writestr("ann/x.json", "{}")
+        z.writestr("../evil.json", "{}")
+    out = tmp_path / "out"
+    with zipfile.ZipFile(zpath) as z:
+        assert ta._extract(z, "ann/x.json", out).read_text() == "{}"
+        with pytest.raises(SystemExit, match="outside"):
+            ta._extract(z, "../evil.json", out)
+    assert not (tmp_path / "evil.json").exists()
+    assert sorted(p.name for p in (out / "ann").iterdir()) == ["x.json"]  # no temp left
 
 
 def test_restore_drops_the_harmonize_report(tmp_path):

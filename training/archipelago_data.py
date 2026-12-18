@@ -893,12 +893,18 @@ def _place(src: Path, dest: Path, copy: bool) -> None:
 
 
 def write_dataset(
-    records: Sequence[ImageRecord], out: Path, copy: bool = False, meta: Optional[dict] = None
+    records: Sequence[ImageRecord],
+    out: Path,
+    copy: bool = False,
+    meta: Optional[dict] = None,
+    final: Optional[Path] = None,
 ) -> dict:
     """Write images/, labels/, manifest.json and data.yaml under ``out``.
 
     Images are symlinked (or copied with ``copy``). The manifest keeps every
-    image's original boxes, so harmonising can be re-run from scratch.
+    image's original boxes, so harmonising can be re-run from scratch. ``final``
+    is where the dataset will live when ``out`` is a staging folder: data.yaml
+    names it.
     """
     out = Path(out)
     used: set = set()  # every key given so far, suffixed ones included
@@ -940,7 +946,7 @@ def write_dataset(
             ]
     manifest = {"classes": CLASS_NAMES, "copy": copy, **(meta or {}), "images": entries}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
-    write_data_yaml(out, train="images/train")
+    write_data_yaml(out, train="images/train", root=final)
     return manifest
 
 
@@ -950,14 +956,16 @@ def write_data_yaml(
     name: str = "data.yaml",
     val: str = "images/val",
     test: str = "images/test",
+    root: Optional[Path] = None,
 ) -> Path:
+    """Write ``name`` in ``out``; its dataset path is ``root`` (default ``out``)."""
     import yaml
 
     path = Path(out) / name
     path.write_text(
         yaml.safe_dump(
             {
-                "path": str(Path(out).resolve()),
+                "path": str(Path(root or out).resolve()),
                 "train": train,
                 "val": val,
                 "test": test,
@@ -1044,19 +1052,28 @@ def dataset_lock(out: Path, step: str) -> Iterator[None]:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
-    if not _try_lock(fd):
-        holder = os.read(fd, 200).decode(errors="replace").strip() or "another run"
-        os.close(fd)
-        raise SystemExit(f"{out}: {holder} is using this dataset; wait for it to finish")
-    os.ftruncate(fd, 0)
-    os.lseek(fd, 0, os.SEEK_SET)  # msvcrt locks the byte at the start of the file
-    os.write(fd, f"{step} (pid {os.getpid()})".encode())
-    _HELD[str(path)] = fd
+    held = False
     try:
+        if not _try_lock(fd):
+            raise SystemExit(f"{out}: {_holder(fd)} is using this dataset; wait for it to finish")
+        held = True
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)  # msvcrt locks the byte at the start of the file
+        os.write(fd, f"{step} (pid {os.getpid()})".encode())
+        _HELD[str(path)] = fd
         yield
     finally:
-        del _HELD[str(path)]
+        if held:
+            _HELD.pop(str(path), None)
         os.close(fd)  # closing the file releases the lock
+
+
+def _holder(fd: int) -> str:
+    """Who holds the lock, as its holder wrote it; only for the message."""
+    try:
+        return os.read(fd, 200).decode(errors="replace").strip() or "another run"
+    except OSError:  # Windows refuses reading the byte another process locks
+        return "another run"
 
 
 def _need_lock(out: Path) -> None:
