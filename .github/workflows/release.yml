@@ -22,6 +22,15 @@ on:
 permissions:
   contents: read
 
+# One release at a time, and never alongside a manual GHCR cleanup, which
+# takes the same group: a cleanup decides from a snapshot of the package, so an
+# image a concurrent release pushed or reused after that snapshot could be
+# deleted. GitHub keeps only one waiting run per group: a newer one cancels it
+# (re-run a cancelled release from the Actions tab).
+concurrency:
+  group: ghcr-publish
+  cancel-in-progress: false
+
 jobs:
   check:
     runs-on: ubuntu-latest

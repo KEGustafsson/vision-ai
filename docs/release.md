@@ -130,18 +130,18 @@ that proxy's address.
 ## Update
 
 Download the compose file of the new release and start it again. Docker
-pulls the new image and replaces the container:
+pulls the new image and replaces the container.
+
+First, if `.env` has a `VISION_AI_VERSION` line (the `deploy/` files of a git
+checkout need one), change it to the new version, or delete it when you have
+switched to a release's compose file. It overrides the version a release's
+compose file is pinned to, so `up` would otherwise start the old image again.
 
 ```bash
 cd ~/vision-ai
 curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
 docker compose -f docker-compose.deepstream.yml up -d
 ```
-
-A `VISION_AI_VERSION` line in `.env` (the `deploy/` files of a git checkout
-need one) overrides the version a release's compose file is pinned to, so the
-command above would start the old image again. Change that line to the new
-version, or delete it when you have switched to a release's compose file.
 
 On DeepStream the container notices that the image changed and, on its first
 start, copies the new image's ONNX, pgie configs and labels into its volume
@@ -213,20 +213,31 @@ once the GitHub Release exists, and deletes every package version that does
 not belong to a release version: images of a withdrawn release, a bare variant
 tag left pointing at one, untagged leftovers and any other tag. A release
 version is that of a published GitHub Release or of a `v*` git tag, and its
-images are the tags `X.Y.Z`, `X.Y.Z-<variant>` and `X.Y.Z-<variant>-<arch>`
-(so `1.0.0` does not keep `1.0.0-rc.1-cpu`). A release's multi-arch tags, its
-per-architecture images and their build attestations are kept.
+images are the tags `X.Y.Z-<variant>` and `X.Y.Z-<variant>-<arch>` (so
+`1.0.0` does not keep `1.0.0-rc.1-cpu`) and the bare `<variant>` tags that
+share them. A release's multi-arch tags, its per-architecture images and their
+build attestations are kept.
 
-Two rules keep a release that is still publishing safe from another run's
-cleanup: its git tag exists before its first image is pushed, and an untagged
+A cleanup never overlaps a release's pushes: `release.yml` and manual cleanup
+runs share one concurrency group, so they run one at a time. GitHub keeps only
+one *waiting* run per group, and a newer one cancels it: a release waiting
+behind another is cancelled by a manual cleanup started meanwhile (re-run it
+from the Actions tab). Images of a release still publishing are also kept
+because its git tag exists before its first image is pushed, and an untagged
 version younger than an hour is kept, as it may be part of a push whose tag
 has not landed yet. It deletes nothing if it finds no release image at all or
 cannot read a manifest it has to keep.
 
 To withdraw a release, delete its GitHub Release **and** its git tag (the tag
 alone keeps its images), then run the cleanup by hand from the Actions tab
-(**GHCR cleanup**, *Run workflow*). A manual run is a dry run by default: it
-lists what it would delete; untick *dry-run* to delete.
+(**GHCR cleanup**, *Run workflow*, on the default branch; other branches are
+refused, as the run uses the code it checks out). A manual run is a dry run by
+default: it lists what it would delete; untick *dry-run* to delete.
+
+The cleanup will not withdraw the only release: with no release version left
+it deletes nothing. Delete those images by hand on the package's page:
+**View and manage all versions**, then delete each version, or delete the whole
+package under **Package settings**.
 
 Deleting needs admin access to the package. `GITHUB_TOKEN` has it when the
 package's settings (**Manage Actions access**) give this repository the Admin

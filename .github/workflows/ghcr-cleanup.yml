@@ -38,14 +38,24 @@ permissions:
   contents: read
   packages: write
 
+# A manual run takes release.yml's group, so it never overlaps a release's
+# pushes. A run release.yml calls is already inside that group (its caller
+# holds it, and taking it again would deadlock), so it takes one of its own.
 concurrency:
-  group: ghcr-cleanup
+  group: ${{ github.event_name == 'workflow_dispatch' && 'ghcr-publish' || format('ghcr-cleanup-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   cleanup:
     runs-on: ubuntu-latest
     steps:
+      # The job runs the cleanup code it checks out with a token that can
+      # delete package versions: by hand, only the default branch's.
+      - name: Run by hand only from the default branch
+        if: github.event_name == 'workflow_dispatch' && github.ref != format('refs/heads/{0}', github.event.repository.default_branch)
+        run: |
+          echo "::error::Run GHCR cleanup from the default branch: it deletes package versions with the code it checks out."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

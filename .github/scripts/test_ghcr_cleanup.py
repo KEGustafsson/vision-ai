@@ -96,7 +96,7 @@ def test_a_bare_variant_tag_on_a_withdrawn_release_goes():
     [
         ("0.2.0-deepstream", True),
         ("0.2.0-deepstream-xavier-arm64", True),
-        ("0.2.0", True),
+        ("0.2.0", False),  # no release pushes a bare version
         ("0.2.01-cpu", False),  # another version that only starts alike
         ("10.2.0-cpu", False),
         ("edge-cpu", False),
@@ -113,6 +113,28 @@ def test_release_tags(tag, ok):
 def test_a_pre_release_version_with_a_suffix():
     assert is_release_tag("1.0.0-rc.1-deepstream", {"1.0.0-rc.1"})
     assert not is_release_tag("1.0.0-deepstream", {"1.0.0-rc.1"})
+
+
+def test_a_pre_release_named_like_an_image_tag_does_not_keep_it():
+    # v1.0.0-cpu is a valid pre-release tag; its own cpu image is 1.0.0-cpu-cpu.
+    assert not is_release_tag("1.0.0-cpu", {"1.0.0-cpu"})
+    assert is_release_tag("1.0.0-cpu-cpu", {"1.0.0-cpu"})
+    keep, drop = plan(
+        [_v("sha256:stable", "1.0.0-cpu"), _v("sha256:pre", "1.0.0-cpu-cpu")],
+        {"1.0.0-cpu"},  # 1.0.0 withdrawn
+        children,
+        NOW,
+    )
+    assert _names(keep) == ["sha256:pre"] and _names(drop) == ["sha256:stable"]
+
+
+def test_no_tag_belongs_to_two_versions():
+    # A tag is <version>-<suffix>; it would be ambiguous if one suffix ended in
+    # "-" plus another, as <version>-x-<other> could then be either.
+    suffixes = list(VARIANTS) + ["%s-%s" % (v, a) for v in VARIANTS for a in ARCHES]
+    for s in suffixes:
+        for other in suffixes:
+            assert not s.endswith("-" + other), (s, other)
 
 
 def test_a_withdrawn_pre_release_goes_while_its_stable_version_stays():

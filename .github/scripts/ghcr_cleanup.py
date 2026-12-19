@@ -2,8 +2,9 @@
 """Keep only release images in the GHCR container package; delete the rest.
 
 A package version is kept when one of its tags belongs to a release version:
-the tag is the version itself, "<version>-<variant>" or
-"<version>-<variant>-<arch>" (0.2.0-deepstream, 0.2.0-deepstream-arm64, ...).
+"<version>-<variant>" or "<version>-<variant>-<arch>" (0.2.0-deepstream,
+0.2.0-deepstream-arm64, ...), the only tags a release pushes besides the bare
+"<variant>" tags that share their versions.
 The release versions are those of every published GitHub Release and of every
 "v*" git tag. A tag is pushed before release.yml pushes any of its images, so a
 release still publishing (no GitHub Release yet) keeps its images too; the
@@ -73,11 +74,11 @@ def is_release_tag(tag: str, versions: Iterable[str]) -> bool:
     """Whether ``tag`` is one of a release version's own tags.
 
     Exact, so that 1.0.0 does not claim 1.0.0-rc.1-cpu: the suffix after the
-    version must be a known variant, optionally followed by a known arch.
+    version must be a known variant, optionally followed by a known arch. A
+    bare version is never one (no release pushes it), which also keeps a
+    pre-release named like an image tag (v1.0.0-cpu) from claiming 1.0.0's.
     """
     for v in versions:
-        if tag == v:
-            return True
         if not tag.startswith(v + "-"):
             continue
         rest = tag[len(v) + 1 :]
