@@ -614,6 +614,128 @@ def test_a_detection_toggle_is_not_a_fault(monkeypatch):
     assert waits == [] and p._restart_count == 0
 
 
+
+# ── The hang watch: exit when nothing is moving ──────────────────────────────
+
+
+def _idle(p, seconds: float, now: float) -> None:
+    """No frame from any camera and no supervisor step for ``seconds``."""
+    p._progress_at = now - seconds
+    for proxy in p.workers.values():
+        proxy.last_frame_at = now - seconds
+
+
+def test_a_pipeline_with_no_frame_and_no_step_is_hung():
+    p = _pipeline()
+    now = time.monotonic()
+    _idle(p, ds._HANG_EXIT_S + 1, now)
+    reason = p._hang_reason(now)
+    assert reason and "no frame and no pipeline step" in reason
+
+
+@pytest.mark.parametrize("what", ["one camera's frame", "a supervisor step"])
+def test_any_frame_or_supervisor_step_is_progress(what):
+    p = _pipeline()
+    now = time.monotonic()
+    _idle(p, ds._HANG_EXIT_S + 1, now)
+    if what == "a supervisor step":
+        p._progress_at = now - 1
+    else:
+        next(iter(p.workers.values())).last_frame_at = now - 1
+    assert p._hang_reason(now) is None
+
+
+def test_disabled_or_stopping_is_never_hung():
+    p = _pipeline()
+    now = time.monotonic()
+    _idle(p, ds._HANG_EXIT_S * 10, now)
+    p.enabled = False
+    assert p._hang_reason(now) is None
+    p.enabled = True
+    p._stopping.set()
+    assert p._hang_reason(now) is None
+
+
+def test_a_bring_up_gets_time_to_build_an_engine():
+    # nvinfer builds a missing TensorRT engine inside the bring-up: minutes
+    # with no frame and no step, which must not count as a hang.
+    p = _pipeline()
+    now = time.monotonic()
+    p._bringing_up = True
+    _idle(p, ds._HANG_EXIT_S + 1, now)
+    assert p._hang_reason(now) is None
+    _idle(p, ds._BRING_UP_HANG_EXIT_S + 1, now)
+    assert "during bring-up" in p._hang_reason(now)
+
+
+def test_a_supervisor_stuck_for_good_exits_the_process(monkeypatch):
+    """Seen 2026-12-18 on an Orin Nano: after a rebuild died on "failed to
+    activate bufferpool" the supervisor never returned, no timeout of its own
+    fired, and detection stayed down for 12 hours in a process that looked
+    alive. The hang watch runs apart from it and must end the process."""
+    monkeypatch.setattr(ds, "_HANG_EXIT_S", 0.2)
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.02)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+    stuck = threading.Event()
+    p._loop = SimpleNamespace(run=lambda: stuck.wait(10))  # never quits
+    supervisor = threading.Thread(
+        target=p._supervise, args=(SimpleNamespace(), SimpleNamespace()), daemon=True)
+    supervisor.start()
+    try:
+        watch = threading.Thread(target=p._hang_watch, daemon=True)
+        watch.start()
+        watch.join(timeout=5)
+        assert not watch.is_alive()
+        assert exits == [ds._WEDGED_EXIT_CODE]
+    finally:
+        p._stopping.set()
+        stuck.set()
+
+
+def test_the_hang_exit_does_not_wait_on_a_stuck_log(monkeypatch):
+    # The logging lock could be part of the hang: exit after a bounded wait.
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.01)
+    monkeypatch.setattr(ds, "_HANG_LOG_TIMEOUT_S", 0.05)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+    blocked = threading.Event()
+    p._exit_process = lambda *a: blocked.wait(10)
+    _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())
+    try:
+        t0 = time.monotonic()
+        p._hang_watch()
+        assert exits == [ds._WEDGED_EXIT_CODE]
+        assert time.monotonic() - t0 < 2.0
+    finally:
+        blocked.set()
+
+
+def test_the_supervisor_steps_count_as_progress(monkeypatch):
+    # A camera outage rides along in-process: each stall rebuild is a step, so
+    # the hang watch never fires while the supervisor keeps cycling.
+    def stalled(p):
+        p._exit_reason = f"all cameras stalled > {int(ds._STALL_REBUILD_S)}s"
+
+    t0 = time.monotonic()
+    p, _, exits = _supervised(monkeypatch, stalled, stop_after=3)
+    assert p._progress_at >= t0
+    assert exits == []
+
+
+def test_the_hang_watch_ends_with_the_pipeline(monkeypatch):
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.01)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+    watch = threading.Thread(target=p._hang_watch, daemon=True)
+    watch.start()
+    p._stopping.set()
+    watch.join(timeout=2)
+    assert not watch.is_alive() and exits == []
+
 def test_a_stale_engine_stops_only_the_selected_model(tmp_path):
     cfg = tmp_path / "pgie_archipelago.txt"
     cfg.write_text("[property]\n# onnx-file=old.onnx\nonnx-file=archipelago.onnx\n")
