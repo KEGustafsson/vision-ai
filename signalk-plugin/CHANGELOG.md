@@ -4,25 +4,13 @@ All notable changes to `signalk-vision-ai` are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
 project uses [Semantic Versioning](https://semver.org/).
 
-## [0.3.0]
-
-Pairs with the vision-service release in which the archipelago model (v12,
-YOLO11s, COCO + ABOships-PLUS) is the default on the DeepStream images (Orin
-and Xavier) and the cpu image, which now ship it. The `jetson` image stays on
-`coco`. Plugin 0.2.0 already handles the archipelago model; a plugin older
-than 0.2.0 drops all of its vessels, so upgrade the plugin before the
-container.
-
-### Changed
-
-- The "Object types to detect" description names archipelago as the default
-  model and lists what each model produces.
-
 ## [0.2.0]
 
-Pairs with the vision-service release that adds the archipelago model
-(COCO + ABOships-PLUS, `detector.model: archipelago`). Use 0.2.0 or newer
-before selecting that model: older plugins drop all of its vessels.
+Pairs with the vision-service release in which the archipelago model (v12,
+YOLO11s, COCO + ABOships-PLUS, `detector.model: archipelago`) is the default
+on the DeepStream images (Orin and Xavier) and the cpu image, which ship it.
+The `jetson` image stays on `coco`. Older plugins drop all of its vessels, so
+update the plugin before the container.
 
 ### Changed
 
@@ -37,6 +25,8 @@ before selecting that model: older plugins drop all of its vessels.
 - The plugin no longer warns that the archipelago model cannot produce
   "Vessel", and the man-overboard note names both models that detect
   people (COCO and archipelago).
+- The "Object types to detect" description names archipelago as the default
+  model and lists what each model produces.
 
 ## [0.1.0]
 
@@ -74,6 +64,5 @@ First pre-release, the first version published to npm and the Signal K App Store
 - Prebuilt vision-service images on GHCR and compose files that pull them,
   published with each GitHub Release (`docs/release.md`).
 
-[0.3.0]: https://github.com/KEGustafsson/vision-ai/releases/tag/v0.3.0
 [0.2.0]: https://github.com/KEGustafsson/vision-ai/releases/tag/v0.2.0
 [0.1.0]: https://github.com/KEGustafsson/vision-ai/releases/tag/v0.1.0

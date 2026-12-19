@@ -51,12 +51,12 @@ always points at its own version.
 
 The steps are the same for every variant: download its compose file, save
 the camera addresses, and start it. Run them on the computer that has the
-GPU and can reach the cameras. Replace `0.3.0` with the plugin's version
+GPU and can reach the cameras. Replace `0.2.0` with the plugin's version
 (shown in the Signal K App Store):
 
 ```bash
 mkdir -p ~/vision-ai && cd ~/vision-ai
-curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.3.0/docker-compose.deepstream.yml
+curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
 ```
 
 ```bash
@@ -133,7 +133,7 @@ that proxy's address.
 ## Update
 
 **Update the Signal K plugin first**, to the same version as the container.
-From release 0.3.0 on, the DeepStream and CPU images run the archipelago
+From release 0.2.0 on, the DeepStream and CPU images run the archipelago
 model by default, so an update from an older release switches them from COCO
 to a model that reports vessels as `boat`, `sailboat` and `ship`.
 A plugin older than 0.2.0 drops all of them before collision and dark-target
@@ -149,7 +149,7 @@ pulls the new image and replaces the container:
 
 ```bash
 cd ~/vision-ai
-curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.3.0/docker-compose.deepstream.yml
+curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
 docker compose -f docker-compose.deepstream.yml up -d
 ```
 
@@ -167,7 +167,7 @@ you pull a new `edge` image, so it never runs the previous image's model or
 settings.
 
 On the TensorRT variant, build the engine again with the `export_engine.py`
-step: its `models` volume is named per release (`vision-ai-models-0.3.0`, …),
+step: its `models` volume is named per release (`vision-ai-models-0.2.0`, …),
 so a new release starts without one rather than with one built for an older
 TensorRT. On `edge` that volume is shared between builds; after pulling a new
 `edge` image, run `docker compose -f deploy/docker-compose.jetson.yml down -v`
