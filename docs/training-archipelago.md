@@ -369,10 +369,10 @@ docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 ```
 
 An image update refreshes the volume from the image, but keeps an
-`archipelago.onnx` you copied in. Each refresh records the sha256 of the
-`archipelago.onnx` it installs in `.archipelago.onnx.shipped` beside it, and
-replaces the volume's copy only if it is missing, identical to the image's, or
-still the one an image shipped. Any other file there (your own training, the
+`archipelago.onnx` you copied in. `.archipelago.onnx.shipped` beside it lists
+the sha256 of every `archipelago.onnx` an image has installed there, and a
+refresh replaces the volume's copy only if it is missing, identical to the
+image's, or listed there. Any other file there (your own training, the
 640 export on a Xavier, or a model copied in before the images shipped one)
 stays; its engine is removed and rebuilt from it on the next start. The
 container logs `kept your archipelago.onnx` when it does this. The image's own
@@ -382,14 +382,19 @@ container.
 To go back to the image's model after copying your own in, remove your
 `archipelago.onnx`, its engine and the volume's `.image-id` while the service
 is stopped, then start it: the start refreshes the volume from the image (and
-rebuilds every engine, minutes):
+rebuilds every engine, minutes). Use your installation's compose file: on a
+Xavier, `docker-compose.deepstream-xavier.yml` (it has its own volume):
 
 ```bash
-docker compose -f docker-compose.deepstream.yml stop vision-service
-docker compose -f docker-compose.deepstream.yml run --rm --no-deps --entrypoint sh vision-service -c \
+C="docker compose -f docker-compose.deepstream.yml"   # or docker-compose.deepstream-xavier.yml
+$C stop vision-service
+$C run --rm --no-deps --entrypoint sh vision-service -c \
   'cd /opt/vision-service/deepstream && rm -f archipelago.onnx archipelago.onnx_b*.engine .image-id'
-docker compose -f docker-compose.deepstream.yml up -d
+$C up -d
 ```
+
+On a Xavier that also needs `detector.imgsz` back at 768 if you set it to 640
+(in the mounted `config/deepstream.yaml`).
 
 Source build (repository-root `docker-compose.deepstream.yml` or
 `docker-compose.deepstream.xavier.yml`): those bind-mount
@@ -525,7 +530,10 @@ nothing. To run your own weights, put `archipelago.pt` next to the compose
 file. In the compose file, uncomment two lines: `volumes:` and the
 `./archipelago.pt` entry under it. Leave the `./config` entry commented unless
 you have copied the config folder out first, as the file's header describes.
-Run `up -d`. After replacing `archipelago.pt` later (the mount lines stay as
+In `.env`, set `VISION_DETECTOR_MODEL=archipelago` and
+`VISION_MODEL_PT=archipelago.pt` (or remove both lines): a `coco` /
+`yolo11n.pt` pair left there from switching back to coco would otherwise keep
+loading `yolo11n.pt` and ignore your weights. Run `up -d`. After replacing `archipelago.pt` later (the mount lines stay as
 they are), run `up -d --force-recreate vision-service`: the mount is of that
 one file, so the container must be recreated to see a file that was replaced
 rather than edited in place.

@@ -225,6 +225,74 @@ def test_a_copy_docker_filled_from_the_image_counts_as_shipped(tmp_path):
     assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
 
 
+def _sync_with(t: dict, tmp_path: Path, **tools: str) -> subprocess.CompletedProcess:
+    """A refresh (VISION_DS_SYNC_FROM_IMAGE=1) with stand-in commands on PATH."""
+    shims = tmp_path / "sync-shims"
+    shims.mkdir(exist_ok=True)
+    for name, body in tools.items():
+        (shims / name).write_text("#!/bin/sh\n" + body + "\n")
+        (shims / name).chmod(0o755)
+    env = dict(os.environ)
+    env.update(
+        VISION_DS_DIR=str(t["vol"]),
+        VISION_DS_IMAGE_DIR=str(t["image"]),
+        VISION_DS_SEED=str(t["seed"]),
+        VISION_DS_SYNC_FROM_IMAGE="1",
+        PATH=f"{shims}{os.pathsep}{env.get('PATH', '')}",
+    )
+    return subprocess.run(
+        ["sh", str(SCRIPT), "sh", "-c", "echo started"],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+@pytest.mark.parametrize("stop_at", ["archipelago.onnx", ".archipelago.onnx.shipped"])
+def test_a_refresh_interrupted_at_the_model_still_leaves_it_the_images(tmp_path, stop_at):
+    # Wherever a refresh stops (putting the model in place, or listing it), it
+    # must not leave a model the next refresh, with any image, would mistake
+    # for the operator's.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    mv = shutil.which("mv")
+    r = _sync_with(
+        t,
+        tmp_path,
+        mv=(
+            "for a; do last=$a; done\n"
+            f'case "$last" in */{stop_at}) exit 1;; esac\n'
+            f'exec {mv} "$@"'
+        ),
+    )
+    assert r.returncode != 0, "the shimmed mv was expected to stop the refresh"
+    assert not (t["vol"] / ".image-id").exists()
+    # Started next with yet another image: the model is still the image's.
+    (t["image"] / ".image-id").write_text("image-3\n")
+    _ship(t, "v14\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v14\n"
+    assert "kept your" not in r.stdout
+
+
+def test_any_model_an_image_shipped_stays_replaceable(tmp_path):
+    # A rollback to an older image, then forward again: every model an image
+    # installed is recognised, not just the last one.
+    t = _tree(tmp_path, image_id="image-1")
+    for i, model in enumerate(["v12\n", "v13\n", "v12\n", "v14\n"], start=1):
+        (t["image"] / ".image-id").write_text(f"image-{i}\n")
+        _ship(t, model)
+        r = _run(t, sync=True)
+        assert r.returncode == 0, r.stderr
+        assert (t["vol"] / "archipelago.onnx").read_text() == model
+        assert "kept your" not in r.stdout
+
+
 def test_a_source_checkout_never_gets_a_shipped_record(tmp_path):
     t = _tree(tmp_path)
     _ship(t, "v12\n")

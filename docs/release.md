@@ -28,10 +28,11 @@ Tags:
 - `edge-<variant>`: the latest build of `main`. The compose files in `deploy/`
   of a git checkout use these.
 
-The CPU, TensorRT and DeepStream images carry the YOLO11n weights and the
-archipelago model's weights (`models/archipelago.pt`, v12). Each DeepStream
-image also carries the ONNX files (the COCO one and `archipelago.onnx`) and
-the nvinfer parser for its DeepStream version. The TensorRT engine is never in
+The CPU and TensorRT images carry PyTorch weights: COCO's YOLO11n
+(`models/yolo11n.pt`) and the archipelago model (`models/archipelago.pt`,
+v12). Each DeepStream image carries ONNX files instead (the COCO YOLO11n export
+and `archipelago.onnx`, v12 at 768) and the nvinfer parser for its DeepStream
+version. The TensorRT engine is never in
 an image, because an engine only runs on the board and TensorRT version that
 built it.
 

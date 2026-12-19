@@ -481,7 +481,30 @@ docker compose -f docker-compose.deepstream.xavier.yml up -d
 
 These steps rebuild the `coco` ONNX. The default `archipelago` model is a
 committed file, not built by the image: for 640 on this board use v12's
-`archipelago_640.onnx` with `detector.imgsz: 640`, as in
+`archipelago_640.onnx` with `detector.imgsz: 640`.
+
+<a id="archipelago-at-640-on-a-source-build"></a>
+**Archipelago at 640 on a source build** (`docker-compose.deepstream.xavier.yml`,
+which bind-mounts the checkout's `vision-service/deepstream/` and
+`vision-service/config/`). From the repository root, stop the service first
+(never change an ONNX while it runs):
+
+```bash
+C="docker compose -f docker-compose.deepstream.xavier.yml"
+$C stop vision-service
+cp training/archipelago_models/v12/archipelago_640.onnx vision-service/deepstream/archipelago.onnx
+rm -f vision-service/deepstream/archipelago.onnx_b*.engine
+sed -i 's/^  imgsz: 768$/  imgsz: 640/' vision-service/config/deepstream.yaml
+grep -n '^  imgsz:' vision-service/config/deepstream.yaml   # expect: imgsz: 640
+$C up -d     # the first start builds the 640 engine (minutes)
+```
+
+Git then shows both files as changed. To go back to the committed 768 model,
+stop the service, run
+`git checkout -- vision-service/deepstream/archipelago.onnx vision-service/config/deepstream.yaml`,
+remove the engine as above, and start it again. A **release install**
+(`deploy/docker-compose.deepstream-xavier.yml`) keeps the model in a named
+volume instead; its steps are in
 [v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
 
 ### Tracker parameter differences
@@ -763,8 +786,11 @@ every other `archipelago*.onnx` out). A source build bind-mounts
 YOLO11s, about three times the GPU of `coco`. On an Orin Nano Super (8 GB)
 with two cameras at 768 it runs at about 6 frames/s per camera, and memory is
 tight: the first start can retry a few times on GPU memory allocation before it
-settles. On a Xavier NX, 768 is heavy; run v12's 640 export instead, as in
-[v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
+settles. On a Xavier NX, 768 is heavy; run v12's 640 export instead: on a
+release install as in
+[v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640),
+on a source build as in
+[Archipelago at 640 on a source build](#archipelago-at-640-on-a-source-build).
 Against `coco` it finds more people (person recall 0.766 against 0.653 at
 confidence 0.35) with a little lower person precision (0.845 against 0.897).
 
