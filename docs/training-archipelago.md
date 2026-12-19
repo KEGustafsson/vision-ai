@@ -6,13 +6,13 @@ learns the Finnish archipelago from ABOships-PLUS: power boats, sailboats, ships
 and seamarks, seen from a boat at water level. It has five classes instead of 80.
 
 The training defaults fine-tune YOLO11n, which costs the same GPU as `coco`.
-The model committed in this repository (v11) is a YOLO11s instead, about three
+The model committed in this repository (v12) is a YOLO11s instead, about three
 times the GPU work per frame. Check that the board keeps up before relying on
-it; see [The committed model](#the-committed-model-v11).
+it; see [The committed model](#the-committed-model-v12).
 
 It is **not in the published images**: you train it with
 `training/train_archipelago.py` (about half a day to a day on a 6 GB GPU; see
-[What you need](#what-you-need)), or take the committed v11 or v12 files, and
+[What you need](#what-you-need)), or take the committed v12 (or v11) files, and
 copy one file to the boat. It is off until you select it.
 
 | Class | Canonical label | What it means to the rest of the system |
@@ -148,9 +148,9 @@ python3 training/train_archipelago.py evaluate --device 0 \
     --model archipelago=training/_archipelago/runs/archipelago/weights/best.pt
 ```
 
-`teacher --epochs 60` is what `all` uses (`--teacher-epochs`); on its own,
-`teacher` defaults to the model's 150. The `export` line writes into
-`vision-service/` and so replaces the committed v11 files in your checkout
+`teacher --epochs 60` is what `all` uses (`--teacher-epochs`), and also
+`teacher`'s own default. The `export` line writes into
+`vision-service/` and so replaces the committed v12 files in your checkout
 (git shows them as changed); stop a service running from that checkout first
 (see [Use it](#use-it)), or leave `--out`/`--pt-out` off to keep the export in
 `WORK/export/`.
@@ -199,46 +199,51 @@ model): add `--limit 200 --epochs 2 --teacher-epochs 2 --imgsz 320
 the useless model stays in the work folder; add `--work DIR` to keep it apart
 from a real run as well.
 
-### The committed model (v11)
+### The committed model (v12)
 
 The defaults above give v1, which finds fewer people than the `coco` model. The
-model in this repository (v11) changes three things:
+model in this repository (v12) changes three things:
 
-- It uses 8,000 COCO pictures with people instead of 4,000.
+- It uses 16,000 COCO pictures with people instead of 4,000.
 - It fine-tunes more gently: SGD at learning rate 0.002, where Ultralytics'
   automatic choice is 0.01.
 - It starts from YOLO11s instead of YOLO11n.
 
 ```bash
 python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
-    --abo-split published \
-    --reselect --person-images 8000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
+    --abo-split published --batch -1 \
+    --reselect --person-images 16000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
 ```
 
 `--abo-split published` reproduces its scores; leave it out to train on the
-day split. `--reselect` picks the COCO pictures with the seed instead of taking
-the recipe's. With the default `--seed` and `--val-person-images`, the val/test
-pictures come out the same as the recipe's, so the test scores stay
-comparable. The new selection stays in use for later runs (see the data recipe
-above). The optimizer and `--model` settings apply to the model only; the
-ABOships teacher keeps the defaults.
-
-v11 and v12 (below) are the only trials that match or beat both `coco` and v1
-in every measured area. The previous model, v10, has the same recipe on
-YOLO11n: it costs the same GPU as `coco` but finds fewer small, distant boats
-than v1.
-
-YOLO11s is about three times the GPU work of YOLO11n per frame. On a slower
-board such as the Xavier NX, run it at 640. Export it with `export --imgsz 640`
-and set `detector.imgsz: 640`. The 640 file and the steps to install, check
-and roll back are in
-[training/archipelago_models/v11/](../training/archipelago_models/v11/README.md).
-
-An alternative, v12, is kept next to it in
+day split. `--batch -1` lets Ultralytics pick the largest batch that fits (10
+on a 6 GB RTX 2060, for the teacher and the model, as v12 was trained); the
+default is 16. `--reselect` picks the COCO pictures with the seed
+instead of taking the recipe's. With the default `--seed` and
+`--val-person-images`, the val/test pictures come out the same as the
+recipe's, so the test scores stay comparable. The new selection stays in use
+for later runs (see the data recipe above). The optimizer and `--model`
+settings apply to the model only; the ABOships teacher keeps the defaults.
+Training is not bit-for-bit repeatable on a GPU, so a rerun gives a model
+within about 0.01 of v12's scores, not the same file. The exact steps v12 ran,
+its scores and the checks before installing it are in
 [training/archipelago_models/v12/](../training/archipelago_models/v12/README.md).
-It is the same recipe with `--person-images 16000`. It finds more people and
-boats than v11, with fewer false people, but is slightly behind on buoys and on
-LaRS swimmers.
+
+v11 and v12 are the only trials that match or beat both `coco` and v1 in
+every measured area. v12 replaced v11 as the committed model: it finds more
+people and boats, small and distant ones included, with fewer false people.
+v11 is a little better on buoys and on LaRS swimmers. v11 is the same recipe
+with `--person-images 8000`, and stays available in
+[training/archipelago_models/v11/](../training/archipelago_models/v11/README.md)
+(its `archipelago.pt` and a 640 ONNX). The model before it, v10, has v11's
+recipe on YOLO11n: it costs the same GPU as `coco` but finds fewer small,
+distant boats than v1.
+
+YOLO11s is about three times the GPU work of YOLO11n per frame. The committed
+`vision-service/deepstream/archipelago.onnx` takes 768 px input. On a slower
+board such as the Xavier NX, run it at 640: use v12's `archipelago_640.onnx`
+and set `detector.imgsz: 640`. The steps to install, check and roll back are
+in [v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
 
 `train` also takes two more options:
 
@@ -309,7 +314,7 @@ missing people. Then confirm on the water with the
 
 The published images never contain the archipelago model (its weights are kept
 out of the Docker build context): you copy it in. `archipelago.onnx` and
-`archipelago.pt` are your export, or the committed v11 files in
+`archipelago.pt` are your export, or the committed v12 files in
 `vision-service/deepstream/` and `vision-service/models/`.
 
 **Upgrade the Signal K plugin first.** Archipelago reports vessels as `boat`,
