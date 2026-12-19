@@ -708,13 +708,17 @@ class DeepStreamPipeline:
         atexit and buffered handlers, and the reason for the restart is the one
         line that explains an otherwise silent container bounce in the log.
         """
+        self._log_flushed(msg, *args)
+        self._exit(code)
+
+    def _log_flushed(self, msg: str, *args) -> None:
+        """Log at critical and flush every handler."""
         self._log.critical(msg, *args)
         for handler in logging.getLogger().handlers:
             try:
                 handler.flush()
             except Exception:  # pragma: no cover - best effort before exit
                 pass
-        self._exit(code)
 
     def _supervise(self, Gst, GLib) -> None:
         """Run the GLib loop; on a fatal error/EOS, rebuild with backoff.
@@ -868,17 +872,22 @@ class DeepStreamPipeline:
             if reason is None:
                 continue
             # Log on a helper thread: if the logging lock is part of the hang,
-            # exit anyway once the log line has had its chance. The direct exit
-            # also covers a helper that raised before reaching its own.
-            exiting = threading.Thread(
-                target=self._exit_process,
-                args=(_WEDGED_EXIT_CODE,
-                      "DeepStream pipeline hung: %s. Nothing in this process is "
+            # the exit must not wait on it for longer than the bounded join.
+            logged = threading.Thread(
+                target=self._log_flushed,
+                args=("DeepStream pipeline hung: %s. Nothing in this process is "
                       "recovering it, so exiting so the container restarts with a "
                       "fresh process.", reason),
-                daemon=True, name="ds-hang-exit")
-            exiting.start()
-            exiting.join(timeout=_HANG_LOG_TIMEOUT_S)
+                daemon=True, name="ds-hang-log")
+            logged.start()
+            logged.join(timeout=_HANG_LOG_TIMEOUT_S)
+            # Check again before committing: a stop, a /control off or a frame
+            # during the wait cancels the exit, and the watch carries on.
+            if self._hang_reason(time.monotonic()) is None:
+                if not logged.is_alive():
+                    self._log.warning("DeepStream hang cleared before the exit; "
+                                      "not exiting.")
+                continue
             self._exit(_WEDGED_EXIT_CODE)
             return
 

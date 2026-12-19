@@ -688,8 +688,7 @@ def test_a_supervisor_stuck_for_good_exits_the_process(monkeypatch):
         watch.start()
         watch.join(timeout=5)
         assert not watch.is_alive()
-        # The logged exit, then the direct one (a real first exit never returns).
-        assert exits and set(exits) == {ds._WEDGED_EXIT_CODE}
+        assert exits == [ds._WEDGED_EXIT_CODE]
     finally:
         p._stopping.set()
         stuck.set()
@@ -703,7 +702,7 @@ def test_the_hang_exit_does_not_wait_on_a_stuck_log(monkeypatch):
     exits: list = []
     p._exit = exits.append
     blocked = threading.Event()
-    p._exit_process = lambda *a: blocked.wait(10)
+    p._log_flushed = lambda *a: blocked.wait(10)
     _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())
     try:
         t0 = time.monotonic()
@@ -723,10 +722,45 @@ def test_the_hang_exit_happens_even_if_its_log_call_raises(monkeypatch):
     def broken(*a):
         raise OSError("stderr is closed")
 
-    p._exit_process = broken
+    p._log_flushed = broken
     _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())
     p._hang_watch()
     assert exits == [ds._WEDGED_EXIT_CODE]
+
+
+@pytest.mark.parametrize("change", ["detection off", "a frame", "a stop"])
+def test_a_hang_that_clears_while_logging_does_not_exit(monkeypatch, change):
+    # The exit is decided again after the log wait: an operator's /control off,
+    # a shutdown or a recovered camera in that window cancels it.
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.01)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+    logged = threading.Event()
+
+    def log(*a):
+        if change == "detection off":
+            p.enabled = False
+        elif change == "a frame":
+            next(iter(p.workers.values())).last_frame_at = time.monotonic()
+        else:
+            p._stopping.set()
+        logged.set()
+
+    p._log_flushed = log
+    _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())
+    watch = threading.Thread(target=p._hang_watch, daemon=True)
+    watch.start()
+    try:
+        assert logged.wait(2)
+        time.sleep(0.1)
+        assert exits == []
+        # The watch carries on unless the pipeline itself stopped.
+        assert watch.is_alive() == (change != "a stop")
+    finally:
+        p._stopping.set()
+        watch.join(timeout=2)
+    assert exits == []
 
 
 def test_a_bring_up_ending_is_never_read_as_a_hang(monkeypatch):
