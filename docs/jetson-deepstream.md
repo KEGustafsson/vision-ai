@@ -224,6 +224,16 @@ allocation can OOM (`failed to activate bufferpool`); restart them after.
   (the pipeline is actively recovering), not for the container's whole life once
   a single restart has happened — the cumulative count stays in
   `pipeline_restarts`.
+- **Hang watch:** the supervisor itself can block in a GStreamer/GLib call that
+  none of the timeouts above covers. That left one boat's detection down for 12
+  hours behind a `degraded` health check, in a process that looked alive. A
+  separate thread therefore ends the process with exit 70 when detection is
+  enabled and there has been neither a frame from any camera nor a supervisor
+  step for 180 s; the restart policy then supplies a fresh process. Normal
+  recovery always takes a step well within that (a stall rebuild every 20 s, a
+  backoff of at most 30 s), so a camera outage still rides along in-process. A
+  pipeline bring-up gets 30 minutes instead, because `nvinfer` may be building
+  a TensorRT engine inside it.
 - **Non-root:** the runtime image runs as a non-root user (UID 10001, in the
   `video` group for GPU access). nvinfer writes the TRT engine into the
   bind-mounted `deepstream/` and `models/`, so those host dirs must be writable by
