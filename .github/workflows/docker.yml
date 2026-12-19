@@ -1,12 +1,10 @@
 name: Docker
 
-# Pull requests build every variant, on the same runners as main, to prove
-# the Dockerfiles still build; nothing is pushed. (The Jetson and DeepStream
-# images are the ones most likely to break, so a PR builds them too.) Every
-# push to main builds all variants and publishes them as
-# ghcr.io/<owner>/vision-ai:edge-<variant>, which is what the compose files in
-# deploy/ pull from a git checkout.
-# Releases are built by release.yml.
+# Pull requests and pushes to main build every variant, on native runners, to
+# prove the Dockerfiles still build; nothing is pushed. (The Jetson and
+# DeepStream images are the ones most likely to break, so a PR builds them
+# too.) Only releases publish images: release.yml builds and pushes them, and
+# GHCR keeps nothing else (ghcr-cleanup.yml).
 
 on:
   pull_request:
@@ -39,7 +37,7 @@ jobs:
       packages: write
     with:
       version: edge
-      # edge-* is "the latest build of main": only main may publish it. A
-      # manual run from another branch builds everything and pushes nothing.
-      push: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+      # Only releases publish images (release.yml). "edge" just names the
+      # build; nothing is pushed.
+      push: false
       scope: all

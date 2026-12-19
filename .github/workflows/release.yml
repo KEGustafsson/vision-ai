@@ -6,7 +6,9 @@ name: Release
 #   2. every vision-service image is built and pushed to GHCR as
 #      ghcr.io/<owner>/vision-ai:X.Y.Z-<variant> (and the bare <variant> tag);
 #   3. a GitHub Release is created with the notes from signalk-plugin/CHANGELOG.md,
-#      the deploy/ compose files pinned to X.Y.Z, and the plugin's npm tarball.
+#      the deploy/ compose files pinned to X.Y.Z, and the plugin's npm tarball;
+#   4. every image that is not a release's is deleted from GHCR
+#      (ghcr-cleanup.yml), so only release images remain.
 #
 # The plugin's setup guide downloads its compose file from the release whose
 # version matches the plugin, so the container a user installs always speaks
@@ -90,9 +92,12 @@ jobs:
       - name: Pin the compose files to this release
         run: |
           for f in deploy/docker-compose.*.yml; do
-            sed "s/\${VISION_AI_VERSION:-edge}/\${VISION_AI_VERSION:-$VERSION}/g" "$f" > "dist/$(basename "$f")"
-            if grep -q ':-edge}' "dist/$(basename "$f")"; then
-              echo "::error::$f still points at edge after pinning."
+            # In git the version has no default (only release images exist);
+            # the release's copy defaults to this release.
+            # shellcheck disable=SC2016 # ${VISION_AI_VERSION...} is literal text here
+            sed 's/\${VISION_AI_VERSION:?[^}]*}/${VISION_AI_VERSION:-'"$VERSION"'}/g' "$f" > "dist/$(basename "$f")"
+            if grep -q 'VISION_AI_VERSION:?' "dist/$(basename "$f")"; then
+              echo "::error::$f still has an unpinned version after pinning."
               exit 1
             fi
           done
@@ -128,3 +133,14 @@ jobs:
           # shellcheck disable=SC2086
           gh release create "v$VERSION" dist/* \
             --title "v$VERSION" --notes-file notes.md --verify-tag $flags
+
+  cleanup:
+    # Only release images stay in the registry: now that this release exists,
+    # delete every image that is not a published release's (ghcr-cleanup.yml).
+    needs: release
+    uses: ./.github/workflows/ghcr-cleanup.yml
+    permissions:
+      contents: read
+      packages: write
+    secrets: inherit
+

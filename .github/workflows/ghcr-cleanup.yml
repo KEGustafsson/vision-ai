@@ -1,0 +1,61 @@
+name: GHCR cleanup
+
+# Only release images stay in ghcr.io/<owner>/vision-ai. Every package version
+# that does not belong to a release version (a published GitHub Release or a
+# v* git tag) is deleted: images of a withdrawn release, bare variant tags left
+# pointing at one, untagged leftovers, and any other tag. A release's
+# multi-arch tags, their per-arch images and build attestations are kept, and
+# so are the images of a release still publishing: its git tag exists before
+# its first image is pushed. See .github/scripts/ghcr_cleanup.py, which refuses
+# to delete anything when it finds no release image or cannot read a manifest
+# it has to keep.
+#
+# release.yml calls this once the GitHub Release exists. Run it by hand from
+# the Actions tab after withdrawing a release (delete its GitHub Release and
+# its git tag); a manual run defaults to a dry run that only lists what it
+# would delete.
+#
+# Deleting needs admin access to the package. GITHUB_TOKEN has it when the
+# package's settings give this repository the Admin role ("Manage Actions
+# access"); otherwise store a token with read:packages and delete:packages as
+# the secret GHCR_CLEANUP_TOKEN.
+
+on:
+  workflow_call:
+    inputs:
+      dry-run:
+        description: Only list what would be deleted
+        type: boolean
+        default: false
+  workflow_dispatch:
+    inputs:
+      dry-run:
+        description: Only list what would be deleted
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ghcr-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Delete every image that is not a release's
+        env:
+          GH_TOKEN: ${{ secrets.GHCR_CLEANUP_TOKEN || secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          args="--repo $GITHUB_REPOSITORY --package vision-ai"
+          if [ "$DRY_RUN" = true ]; then args="$args --dry-run"; fi
+          # shellcheck disable=SC2086
+          python3 .github/scripts/ghcr_cleanup.py $args
