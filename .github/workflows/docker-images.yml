@@ -1,8 +1,8 @@
 name: Docker images
 
 # Reusable: builds the vision-service images and, when asked, pushes them to
-# ghcr.io/<owner>/vision-ai. Called by docker.yml (pull requests and main) and
-# by release.yml (version tags). Every variant builds on a native runner for its
+# ghcr.io/<owner>/vision-ai. Called by docker.yml (pull requests and main,
+# build only) and by release.yml (version tags, the only builds pushed). Every variant builds on a native runner for its
 # architecture, so no image is built under emulation.
 #
 #   Tag                    Dockerfile                    Platforms       For
@@ -12,15 +12,16 @@ name: Docker images
 #   <version>-deepstream   Dockerfile.deepstream         arm64           Jetson Orin, DeepStream 7.1
 #   <version>-deepstream-xavier  Dockerfile.deepstream.xavier  arm64     Jetson Xavier, DeepStream 6.3
 #
-# <version> is "edge" for builds of main, or the release version (e.g. 0.1.0),
-# in which case the variant name alone (e.g. "deepstream") is also moved to it.
+# <version> is the release version (e.g. 0.1.0); on a full release the variant
+# name alone (e.g. "deepstream") is also moved to it. Unpushed builds of pull
+# requests and main are named "edge".
 # Each arch is first pushed as <tag>-<arch>, then joined into one multi-arch tag.
 
 on:
   workflow_call:
     inputs:
       version:
-        description: 'Image version: "edge", or a release version such as 0.1.0'
+        description: 'Image version: a release version such as 0.1.0 ("edge" for builds that are not pushed)'
         type: string
         required: true
       push:
@@ -132,8 +133,10 @@ jobs:
             org.opencontainers.image.version=${{ inputs.version }}
             org.opencontainers.image.title=vision-ai ${{ matrix.variant }}
             org.opencontainers.image.description=Marine Vision-AI vision service (${{ matrix.variant }})
-          cache-from: type=registry,ref=${{ needs.plan.outputs.image }}:buildcache-${{ matrix.variant }}-${{ matrix.arch }}
-          cache-to: ${{ inputs.push && format('type=registry,ref={0}:buildcache-{1}-{2},mode=min', needs.plan.outputs.image, matrix.variant, matrix.arch) || '' }}
+          # Layer cache in the GitHub Actions cache, not the registry: GHCR
+          # holds release images only (ghcr-cleanup.yml).
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=min,scope=${{ matrix.variant }}-${{ matrix.arch }}
 
   manifest:
     needs: [plan, build]

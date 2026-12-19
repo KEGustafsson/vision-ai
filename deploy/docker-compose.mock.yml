@@ -6,11 +6,11 @@
 #
 #   docker compose -f docker-compose.mock.yml up -d
 #
-# Release assets pin VISION_AI_VERSION to the release; from a git checkout the
-# default is "edge" (the latest build of main).
+# Release assets pin VISION_AI_VERSION to the release; from a git checkout set
+# it in .env to a release version (only release images are published).
 services:
   vision-service:
-    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:-edge}-mock
+    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:?set VISION_AI_VERSION in .env to a release version, e.g. 0.2.0}-mock
     container_name: vision-service
     restart: unless-stopped
     environment:
