@@ -6,9 +6,11 @@ project uses [Semantic Versioning](https://semver.org/).
 
 ## [0.2.0]
 
-Pairs with the vision-service release that adds the archipelago model
-(COCO + ABOships-PLUS, `detector.model: archipelago`). Use 0.2.0 or newer
-before selecting that model: older plugins drop all of its vessels.
+Pairs with the vision-service release in which the archipelago model (v12,
+YOLO11s, COCO + ABOships-PLUS, `detector.model: archipelago`) is the default
+on the DeepStream images (Orin and Xavier) and the cpu image, which ship it.
+The `jetson` image stays on `coco`. Older plugins drop all of its vessels, so
+update the plugin before the container.
 
 ### Changed
 
@@ -23,6 +25,8 @@ before selecting that model: older plugins drop all of its vessels.
 - The plugin no longer warns that the archipelago model cannot produce
   "Vessel", and the man-overboard note names both models that detect
   people (COCO and archipelago).
+- The "Object types to detect" description names archipelago as the default
+  model and lists what each model produces.
 
 ## [0.1.0]
 

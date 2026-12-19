@@ -34,7 +34,7 @@ keeps the two sides from drifting. Do not edit the generated JSON by hand.
 
 | Component | Path | Stack |
 |-----------|------|-------|
-| Vision service | `vision-service/` | Python 3.11, FastAPI, OpenCV, YOLO11n (DeepStream, production) or Ultralytics YOLO11 (torch/TensorRT) |
+| Vision service | `vision-service/` | Python 3.11, FastAPI, OpenCV, YOLO11s archipelago model (DeepStream, production) or Ultralytics YOLO11 (torch/TensorRT) |
 | SignalK plugin | `signalk-plugin/` | TypeScript, `ws`, `ajv` |
 
 > **Documented exception — Python 3.8 on the JetPack 5 image.** Python 3.11 is

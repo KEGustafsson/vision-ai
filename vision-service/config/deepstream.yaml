@@ -106,18 +106,20 @@ detector:
   #                          (boat/buoy/kayak/sailboat/speedboat/vessel/warship),
   #                          uses deepstream/pgie_marine_surveillance.txt +
   #                          marine-surveillance.onnx. NO person -> no man-overboard.
-  #   archipelago         -> COCO + ABOships-PLUS YOLO11n, 5 classes
-  #                          (person/boat/sailboat/ship/buoy), uses
-  #                          deepstream/pgie_archipelago.txt + archipelago.onnx.
-  #                          Keeps man-overboard. Not published: train it with
-  #                          training/train_archipelago.py (docs/training-archipelago.md).
+  #   archipelago         -> THE DEFAULT. COCO + ABOships-PLUS YOLO11s (v12),
+  #                          5 classes (person/boat/sailboat/ship/buoy), uses
+  #                          deepstream/pgie_archipelago.txt + archipelago.onnx,
+  #                          which the images ship. Keeps man-overboard. About
+  #                          3x the GPU of coco; needs Signal K plugin 0.2.0 or
+  #                          newer (older ones drop its vessels). See
+  #                          training/archipelago_models/v12/README.md.
   # For forward-watch, fetch + convert the ONNX (the published file is a stock
   # Ultralytics export the parser can't read — yields ZERO detections raw):
   #   python3 scripts/download_forward_watch.py   # downloads AND converts
   # For marine-surveillance, train on-box (Roboflow only exports the dataset):
   #   python3 training/train_marine_surveillance.py --api-key <KEY> ...
-  # Override with: VISION_DETECTOR_MODEL=forward-watch
-  model: coco
+  # Override with: VISION_DETECTOR_MODEL=coco (or another model above)
+  model: archipelago
   # NVIDIA Optical Flow Accelerator (OFA), via the DeepStream `nvof` element.
   # Off by default in the code (DetectorConfig.optical_flow=False; a fresh
   # install or any other mode never enables it on its own) — enabled here as

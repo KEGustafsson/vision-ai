@@ -6,9 +6,10 @@
 > buoys and on LaRS swimmers, and stays available here.
 
 v11 was the first trial that matches or beats both the `coco` model and v1 in
-all 12 measured areas. It replaced v10. Like every archipelago model, it is
-not selected by default: `detector.model` stays `coco` until you set
-`VISION_DETECTOR_MODEL=archipelago`.
+all 12 measured areas. It replaced v10. It is not the archipelago model the
+images ship: they ship v12, which is now the default model on DeepStream and
+in `cpu` mode. To run v11, copy its file in place of v12's, as
+[below](#on-the-boat-xavier-nx-at-640); an image update keeps that copy.
 
 **It is a YOLO11s, about three times the GPU work of `coco` or v10 per frame.**
 On a slower board such as the Xavier NX, run it at 640 with

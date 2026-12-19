@@ -71,8 +71,9 @@ policy) and enable the plugin in the SignalK admin UI.
 
 ## DeepStream backend (alternative)
 
-For the fully GPU-resident pipeline — same model generation (YOLO11n) but a
-different tracker (NvDCF vs BoT-SORT), different image and compose file — see
+For the fully GPU-resident pipeline — a different default model (the archipelago
+YOLO11s, where this backend defaults to COCO's YOLO11n), a different tracker
+(NvDCF vs BoT-SORT), and a different image and compose file — see
 [DeepStream GPU pipeline](jetson-deepstream.md). It covers that backend's
 build/run, tuning, runtime behaviour, detection model selection, and
 troubleshooting.
