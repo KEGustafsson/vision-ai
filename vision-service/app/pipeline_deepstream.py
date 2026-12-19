@@ -882,11 +882,14 @@ class DeepStreamPipeline:
             logged.start()
             logged.join(timeout=_HANG_LOG_TIMEOUT_S)
             # Check again before committing: a stop, a /control off or a frame
-            # during the wait cancels the exit, and the watch carries on.
+            # during the wait cancels the exit, and the watch carries on. That
+            # note is logged off this thread as well: a log call that blocks
+            # here would end the watch, and with it any later hang's exit.
             if self._hang_reason(time.monotonic()) is None:
-                if not logged.is_alive():
-                    self._log.warning("DeepStream hang cleared before the exit; "
-                                      "not exiting.")
+                threading.Thread(
+                    target=self._log.warning,
+                    args=("DeepStream hang cleared before the exit; not exiting.",),
+                    daemon=True, name="ds-hang-log").start()
                 continue
             self._exit(_WEDGED_EXIT_CODE)
             return

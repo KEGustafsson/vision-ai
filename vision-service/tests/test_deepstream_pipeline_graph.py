@@ -763,6 +763,40 @@ def test_a_hang_that_clears_while_logging_does_not_exit(monkeypatch, change):
     assert exits == []
 
 
+def test_a_stuck_log_after_a_cleared_hang_does_not_end_the_watch(monkeypatch):
+    # The "not exiting" note must not block the watch: a later hang still exits.
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.01)
+    monkeypatch.setattr(ds, "_HANG_LOG_TIMEOUT_S", 0.05)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+    blocked = threading.Event()
+    p._log = SimpleNamespace(warning=lambda *a: blocked.wait(10),
+                             critical=lambda *a: None)
+    first = []
+
+    def log(*a):
+        if not first:  # the first hang clears while it is being logged
+            first.append(1)
+            p._progress_at = time.monotonic() + 3600
+    p._log_flushed = log
+    _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())
+    watch = threading.Thread(target=p._hang_watch, daemon=True)
+    watch.start()
+    try:
+        deadline = time.monotonic() + 2
+        while not first and time.monotonic() < deadline:
+            time.sleep(0.01)
+        time.sleep(0.1)
+        assert exits == []
+        _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())  # hung again
+        watch.join(timeout=2)
+        assert not watch.is_alive() and exits == [ds._WEDGED_EXIT_CODE]
+    finally:
+        blocked.set()
+        p._stopping.set()
+
+
 def test_a_bring_up_ending_is_never_read_as_a_hang(monkeypatch):
     # The flag is read before the times and cleared only after the step that
     # ends the bring-up, so a long bring-up that finishes while the watch is
