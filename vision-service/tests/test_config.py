@@ -88,8 +88,61 @@ def test_a_model_selected_alone_keeps_its_shipped_weights(
     monkeypatch.setenv("VISION_DETECTOR_MODEL", env_model)
     monkeypatch.delenv("VISION_MODEL_PT", raising=False)
     model, pt = yaml_pair
-    det = _apply_env({"detector": {"model": model, "model_pt": pt}})["detector"]
+    det = _apply_env({"detector": {"backend": "torch-cpu", "model": model, "model_pt": pt}})[
+        "detector"
+    ]
     assert (det["model"], det["model_pt"]) == (env_model, want_pt)
+
+
+@pytest.mark.parametrize(
+    "yaml_pair,env_pt,want_model",
+    [
+        # an older release's .env pinned the stock weights alone: coco follows
+        (("archipelago", "archipelago.pt"), "yolo11n.pt", "coco"),
+        (("coco", "yolo11n.pt"), "archipelago.pt", "archipelago"),
+        # weights that are no image's say nothing about the model
+        (("archipelago", "archipelago.pt"), "my-run.pt", "archipelago"),
+        # a model the YAML paired with weights of its own is left alone
+        (("archipelago", "my-run.pt"), "yolo11n.pt", "archipelago"),
+    ],
+)
+def test_shipped_weights_selected_alone_bring_their_model(
+    monkeypatch, yaml_pair, env_pt, want_model
+):
+    monkeypatch.delenv("VISION_DETECTOR_MODEL", raising=False)
+    monkeypatch.setenv("VISION_MODEL_PT", env_pt)
+    model, pt = yaml_pair
+    det = _apply_env({"detector": {"backend": "torch-cpu", "model": model, "model_pt": pt}})[
+        "detector"
+    ]
+    assert (det["model"], det["model_pt"]) == (want_model, env_pt)
+
+
+@pytest.mark.parametrize(
+    "env_var,value",
+    [("VISION_MODEL_PT", "archipelago.pt"), ("VISION_DETECTOR_MODEL", "archipelago")],
+)
+def test_a_tensorrt_config_pairs_nothing(monkeypatch, env_var, value):
+    # The engine is what runs there: weights in .env must not move the model
+    # off it, and a selector brings no weights the backend would not load.
+    for var in ("VISION_MODEL_PT", "VISION_DETECTOR_MODEL"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv(env_var, value)
+    det = _apply_env({"detector": {"backend": "tensorrt", "model": "coco"}})["detector"]
+    assert det.get("model_pt", "yolo11n.pt") == (
+        value if env_var == "VISION_MODEL_PT" else "yolo11n.pt"
+    )
+    assert det["model"] == ("coco" if env_var == "VISION_MODEL_PT" else "archipelago")
+
+
+def test_pinning_the_stock_weights_on_the_cpu_image(monkeypatch):
+    # End to end over the shipped config/cpu.yaml, as compose passes it.
+    monkeypatch.setenv("VISION_MODE", "cpu")
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "")
+    monkeypatch.setenv("VISION_MODEL_PT", "yolo11n.pt")
+    monkeypatch.delenv("VISION_MODEL_ENGINE", raising=False)
+    s = config.load_settings()
+    assert (s.detector.model, s.detector.model_pt) == ("coco", "yolo11n.pt")
 
 
 def test_set_weights_always_win_over_the_pairing(monkeypatch):

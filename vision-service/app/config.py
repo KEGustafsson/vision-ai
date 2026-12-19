@@ -418,26 +418,31 @@ def _apply_env(raw: dict) -> dict:
     # compose files pass them as `${VAR:-}` so an operator can set them in .env,
     # and an unset .env entry must leave a mounted YAML's detector.model /
     # model_pt / model_engine in force rather than override it with "".
-    if env.get("VISION_MODEL_PT"):
-        det["model_pt"] = env["VISION_MODEL_PT"]
+    # The model and its torch weights are a pair (the torch backend refuses
+    # weights whose classes do not match the model, leaving no detector). When
+    # .env sets only one of them while the YAML still has an image's shipped
+    # pair, the other follows: VISION_DETECTOR_MODEL=coco brings yolo11n.pt, and
+    # VISION_MODEL_PT=yolo11n.pt brings coco, over cpu.yaml's archipelago pair
+    # just as over an older release's coco one. Weights or a model the YAML or
+    # .env chose otherwise are never touched, and only a backend that loads the
+    # torch weights pairs them (on tensorrt a stray VISION_MODEL_PT must not
+    # move the model off the engine's).
+    model, pt = env.get("VISION_DETECTOR_MODEL"), env.get("VISION_MODEL_PT")
+    was = det.get("model", "coco")
+    shipped_pair = det.get("backend") in ("torch-cpu", "torch-cuda") and det.get(
+        "model_pt", "yolo11n.pt"
+    ) == _SHIPPED_PT.get(was)
+    if pt:
+        det["model_pt"] = pt
+        pt_model = {w: m for m, w in _SHIPPED_PT.items()}.get(pt)
+        if not model and shipped_pair and pt_model:
+            det["model"] = pt_model
     if env.get("VISION_MODEL_ENGINE"):
         det["model_engine"] = env["VISION_MODEL_ENGINE"]
     # Model selector (coco | forward-watch | marine-surveillance | archipelago);
     # see DetectorConfig.model.
-    if env.get("VISION_DETECTOR_MODEL"):
-        model = env["VISION_DETECTOR_MODEL"]
-        # A selector changed alone keeps its pair: while the YAML still has the
-        # weights an image ships for its own model, the new model gets the
-        # weights an image ships for it. Otherwise VISION_DETECTOR_MODEL=coco
-        # over cpu.yaml's archipelago would load archipelago.pt, which the
-        # torch backend refuses to decode as COCO, leaving no detector.
-        was = det.get("model", "coco")
-        if (
-            not env.get("VISION_MODEL_PT")
-            and model != was
-            and model in _SHIPPED_PT
-            and det.get("model_pt", "yolo11n.pt") == _SHIPPED_PT.get(was)
-        ):
+    if model:
+        if not pt and model != was and model in _SHIPPED_PT and shipped_pair:
             det["model_pt"] = _SHIPPED_PT[model]
         det["model"] = model
     # Per-camera URL overrides

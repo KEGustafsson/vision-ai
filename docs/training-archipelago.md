@@ -514,9 +514,11 @@ volume an earlier build of the same release created (the withdrawn first
 the export will read with
 `docker compose -f docker-compose.jetson.yml run --rm vision-service ls -l models/`.
 If `archipelago.pt` is missing there, or is an older copy of yours, take the
-image's own first and copy it in with the `cp` step below:
-`docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago.pt`
-(use your release's version).
+image's own out under another name (so a weights file of yours in this folder
+is left alone; use your release's version):
+`docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago-image.pt`.
+Then copy it in with the `cp` step below, as
+`archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt`.
 
 ```bash
 docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
