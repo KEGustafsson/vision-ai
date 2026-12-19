@@ -207,8 +207,10 @@ def stale_engine_error(pgie_cfg: Path, stale: str) -> Optional[str]:
     ``stale`` is VISION_DS_STALE_ENGINES from the container entrypoint: the
     ONNX files whose cached TensorRT engine it could not check or remove. nvinfer
     would run such an engine even when it was built from another ONNX, i.e. a
-    different detector than the one selected, so that model fails closed. Other
-    models in the list do not matter: they are not running.
+    different detector than the one selected, so that model fails closed. It
+    also names an image's model the entrypoint could not install over the
+    volume's older copy, which must not run in its place either. Other models
+    in the list do not matter: they are not running.
     """
     names = set(stale.split())
     if not names:
@@ -222,8 +224,11 @@ def stale_engine_error(pgie_cfg: Path, stale: str) -> Optional[str]:
         return None
     return (
         f"the cached TensorRT engine for {onnx} may be built from another "
-        f"{onnx}, and the container could not check or remove it (see the "
-        "deepstream-entrypoint lines above in the log). If it says 'cannot "
+        f"{onnx}, and the container could not check or remove it, or could not "
+        f"install the image's {onnx} (see the deepstream-entrypoint lines above "
+        "in the log). If it says 'cannot refresh', make room in the deepstream "
+        "volume, or make it writable for UID 10001, and restart: the next start "
+        "copies the image's model in. If it says 'cannot "
         f"hash', make deepstream/{onnx} readable or copy in a good one again. "
         f"If it says 'cannot remove' or 'cannot record', remove "
         f"deepstream/{onnx}_b*.engine and make the folder writable for UID "

@@ -444,6 +444,12 @@ other model, but refuses to start that one until the cause is fixed:
 - **`cannot hash <model>.onnx`**: the ONNX is unreadable. Make it readable
   for the container, or copy in a good ONNX again. Removing the engine does
   not help: the engine is checked against the ONNX.
+- **`cannot refresh <model>.onnx from the image`**: after an image update,
+  the image's model could not be copied into the volume (it is full, or not
+  writable for the container). The volume's older copy does not run in its
+  place. Make room in the volume (for example, remove an ONNX and engines you
+  no longer use) or fix its permissions, then restart: every start tries the
+  copy again.
 - **`cannot remove <engine>`**: an outdated engine could not be deleted.
 - **`cannot record <record>, which still names another <model>.onnx`**: an
   older record could not be replaced. An engine built now would stay tied to
@@ -518,12 +524,14 @@ image's own out under another name (so a weights file of yours in this folder
 is left alone; use your release's version):
 `docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago-image.pt`.
 Then copy it in with the `cp` step below, as
-`archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt`.
+`archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt`,
+as written there. For your own weights, put their file in place of
+`archipelago-image.pt`. Skip the `cp` when the volume already has the right one.
 
 ```bash
 docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
 docker compose -f docker-compose.jetson.yml cp \
-  archipelago.pt vision-service:/opt/vision-service/models/          # only if copying one in (above)
+  archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt   # see above
 docker compose -f docker-compose.jetson.yml run --rm vision-service \
   python3 scripts/export_engine.py --weights models/archipelago.pt --imgsz 640 \
     --out models/archipelago.engine

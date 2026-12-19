@@ -46,12 +46,26 @@ dest=$ds_dir/yolo11n_ds.onnx
 # model whose hash is listed, and the next refresh, with whatever image, still
 # treats it as an image's rather than the operator's. The image also ships its
 # own record in deepstream/, so a volume Docker fills from it starts with one.
+#
+# Installing it is the one part of a refresh that may fail without stopping the
+# start: the selected model may be another (COCO), which must not be kept from
+# starting because the volume has no room for an unused one. It is tried on
+# every start rather than only on a refresh, so a failed copy is retried; until
+# it succeeds the model is named in VISION_DS_STALE_ENGINES (see below), so the
+# volume's older copy never runs in place of the image's.
+#
+# sync_model returns non-zero when it could not install the image's copy, and
+# then leaves the volume's copy as it was.
+list_shipped() {
+    { { cat "$shipped" 2>/dev/null || true; printf '%s\n' "$new"; } | sort -u > "$shipped.tmp" &&
+        mv -f "$shipped.tmp" "$shipped"; } || { rm -f "$shipped.tmp"; return 1; }
+}
 sync_model() {
     src=$1
     name=$2
     target="$ds_dir/$name"
     shipped="$ds_dir/.$name.shipped"
-    new=$(sha256sum "$src")
+    new=$(sha256sum "$src") || return 1
     new=${new%% *}
     if [ -e "$target" ]; then
         if ! cur=$(sha256sum "$target"); then
@@ -60,23 +74,31 @@ sync_model() {
             return 0
         fi
         cur=${cur%% *}
-        if [ "$cur" != "$new" ] && ! grep -qx "$cur" "$shipped" 2>/dev/null; then
-            echo "deepstream-entrypoint: kept your $name (not one an image" \
-                 "shipped); the image's copy is $src"
+        if [ "$cur" = "$new" ]; then
+            # Already the image's: only make sure it is listed as one.
+            grep -qx "$new" "$shipped" 2>/dev/null || list_shipped ||
+                echo "deepstream-entrypoint: cannot list $name in" \
+                     ".$name.shipped; a later image will take it for yours" >&2
+            return 0
+        fi
+        if ! grep -qx "$cur" "$shipped" 2>/dev/null; then
+            [ -n "$refreshed" ] && echo "deepstream-entrypoint: kept your $name" \
+                 "(not one an image shipped); the image's copy is $src"
             return 0
         fi
     fi
-    { cat "$shipped" 2>/dev/null || true; printf '%s\n' "$new"; } | sort -u > "$shipped.tmp"
-    mv -f "$shipped.tmp" "$shipped"
-    cp "$src" "$target.tmp"
-    mv -f "$target.tmp" "$target"
+    list_shipped || return 1
+    { cp "$src" "$target.tmp" && mv -f "$target.tmp" "$target"; } ||
+        { rm -f "$target.tmp"; return 1; }
 }
 
+refreshed=""
 if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ]; then
     want=$(cat "$image_dir/.image-id")
     have=$(cat "$ds_dir/.image-id" 2>/dev/null || true)
     if [ "$want" != "$have" ]; then
-        # Fail fast (set -e) rather than start on a half-refreshed directory.
+        # Fail fast (set -e) rather than start on a half-refreshed directory
+        # (but for archipelago*.onnx: see sync_model).
         # The volume's identity goes first and the new one is written last,
         # through a rename, so a refresh that is interrupted or fails part way
         # leaves no identity behind and simply runs again on the next start.
@@ -88,8 +110,7 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
             [ "$name" = ".image-id" ] && continue
             case "$name" in
                 archipelago*.onnx)
-                    sync_model "$f" "$name"
-                    continue ;;
+                    continue ;;                      # installed below
                 .*.shipped)
                     # The image's own record: sync_model adds its hash to the
                     # volume's, which must keep the history of every image.
@@ -101,7 +122,23 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
         mv -f "$ds_dir/.image-id.tmp" "$ds_dir/.image-id"
         echo "deepstream-entrypoint: refreshed $ds_dir from the image" \
              "(image ${want}, volume had ${have:-none}); old engines removed"
+        refreshed=1
     fi
+fi
+
+unsynced=""
+if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ]; then
+    for f in "$image_dir"/archipelago*.onnx; do
+        [ -e "$f" ] || continue                      # an unmatched glob
+        name=$(basename "$f")
+        if ! sync_model "$f" "$name"; then
+            echo "deepstream-entrypoint: cannot refresh $name from the image" \
+                 "(is the volume full or read-only?); $name will not start" \
+                 "until it can, and the next start tries again. Other models" \
+                 "start as usual." >&2
+            unsynced="$unsynced $name"
+        fi
+    done
 fi
 
 if [ ! -f "$dest" ] && [ -f "$seed" ]; then
@@ -140,7 +177,7 @@ fi
 # VISION_DS_STALE_ENGINES instead (its record left as it was, so the next
 # start tries again), and the pipeline refuses to start only if that model is
 # the selected one, rather than run an engine that may not match its ONNX.
-stale=""
+stale=${unsynced# }
 for onnx in "$ds_dir"/*.onnx; do
     [ -f "$onnx" ] || continue
     name=$(basename "$onnx")

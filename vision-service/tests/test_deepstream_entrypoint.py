@@ -239,8 +239,8 @@ def test_a_docker_filled_model_stays_the_images_whichever_image_starts_first(
     tmp_path, first_refresh
 ):
     # Docker filled the volume from image 1, but image 1's own first refresh
-    # never ran, or stopped before it listed the model. Image 2 must still
-    # replace image 1's model rather than keep it as the operator's.
+    # never ran, or stopped before it finished. Image 2 must still replace
+    # image 1's model rather than keep it as the operator's.
     t = _tree(tmp_path, image_id="image-1")
     _ship(t, "v12\n")
     _docker_fill(t, "v12\n")
@@ -251,7 +251,7 @@ def test_a_docker_filled_model_stays_the_images_whichever_image_starts_first(
             tmp_path,
             mv=(
                 "for a; do last=$a; done\n"
-                f'case "$last" in */{SHIPPED}) exit 1;; esac\n'
+                'case "$last" in */.image-id) exit 1;; esac\n'
                 f'exec {mv} "$@"'
             ),
         )
@@ -305,7 +305,7 @@ def _sync_with(t: dict, tmp_path: Path, **tools: str) -> subprocess.CompletedPro
         PATH=f"{shims}{os.pathsep}{env.get('PATH', '')}",
     )
     return subprocess.run(
-        ["sh", str(SCRIPT), "sh", "-c", "echo started"],
+        ["sh", str(SCRIPT), "sh", "-c", 'echo "started stale=[$VISION_DS_STALE_ENGINES]"'],
         env=env,
         capture_output=True,
         text=True,
@@ -333,8 +333,11 @@ def test_a_refresh_interrupted_at_the_model_still_leaves_it_the_images(tmp_path,
             f'exec {mv} "$@"'
         ),
     )
-    assert r.returncode != 0, "the shimmed mv was expected to stop the refresh"
-    assert not (t["vol"] / ".image-id").exists()
+    # The start goes on, with the model named so that it cannot run; the
+    # volume's copy is the previous image's, still listed as one.
+    assert r.returncode == 0, r.stderr
+    assert "stale=[archipelago.onnx]" in r.stdout
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
     # Started next with yet another image: the model is still the image's.
     (t["image"] / ".image-id").write_text("image-3\n")
     _ship(t, "v14\n")
@@ -342,6 +345,54 @@ def test_a_refresh_interrupted_at_the_model_still_leaves_it_the_images(tmp_path,
     assert r.returncode == 0, r.stderr
     assert (t["vol"] / "archipelago.onnx").read_text() == "v14\n"
     assert "kept your" not in r.stdout
+
+
+@pytest.mark.parametrize("before", ["an older model", "none"])
+def test_a_model_that_cannot_be_installed_stops_only_that_model(tmp_path, before):
+    # A volume with no room for the image's model must still start COCO; the
+    # archipelago model is named in the stale list until a start installs it.
+    t = _tree(tmp_path, image_id="image-1")
+    if before == "an older model":
+        _ship(t, "v12\n")
+        assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    cp = shutil.which("cp")
+    r = _sync_with(
+        t,
+        tmp_path,
+        cp=(
+            "for a; do last=$a; done\n"
+            'case "$last" in */archipelago.onnx.tmp) echo "cp: No space left" >&2; exit 1;; esac\n'
+            f'exec {cp} "$@"'
+        ),
+    )
+    assert r.returncode == 0, r.stderr
+    assert "started stale=[archipelago.onnx]" in r.stdout
+    assert "cannot refresh archipelago.onnx" in r.stderr
+    assert not (t["vol"] / "archipelago.onnx.tmp").exists()
+    if before == "none":
+        assert not (t["vol"] / "archipelago.onnx").exists()
+    else:
+        assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
+    # The rest of the refresh went through, so COCO starts from the new files.
+    assert (t["vol"] / "pgie_yolo11n.txt").read_text() == "new pgie\n"
+    assert (t["vol"] / ".image-id").read_text() == "image-2\n"
+    # The next start, with the same image, tries again.
+    (tmp_path / "again").mkdir()
+    r = _sync_with(t, tmp_path / "again")  # no stand-ins this time
+    assert r.returncode == 0, r.stderr
+    assert "started stale=[]" in r.stdout
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+
+
+def test_an_installed_model_is_not_copied_again_on_every_start(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    r = _sync_with(t, tmp_path, cp="echo copied \"$@\" >&2; exit 1")
+    assert r.returncode == 0, r.stderr
+    assert "copied" not in r.stderr and "started stale=[]" in r.stdout
 
 
 def test_any_model_an_image_shipped_stays_replaceable(tmp_path):

@@ -163,7 +163,10 @@ only while it is missing or one an image shipped. Their engines are deleted
 too, so the first start with that model rebuilds its engine as well.
 An edit made inside the volume to one of the image's own files (say a pgie
 setting) is replaced: keep such tuning in a source build, or re-apply it. If a
-refresh is interrupted, the next start runs it again. The same happens when
+refresh is interrupted, the next start runs it again. If the volume has no
+room for the image's `archipelago.onnx`, the rest is still refreshed and the
+COCO model starts; the archipelago model refuses to start
+(`cannot refresh archipelago.onnx`) until a start can copy it in. The same happens when
 you pull a new `edge` image, so it never runs the previous image's model or
 settings.
 
