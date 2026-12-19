@@ -190,8 +190,9 @@ day split's 1,571 test pictures (1,260 ABOships, 311 COCO) at 768:
 
 v13 is level with v12 on COCO and LaRS, and about 0.02 behind on ABOships
 vessels, where v12 still had other frames of the same days in its training.
-So on days neither has seen, expect about 0.75 vessel recall: close to v12's
-scores above. v13 was not adopted, and its files are not committed.
+v13's 0.756 vessel recall is the only measurement here on days a model never
+saw, and it covers just these 394 frames; it says how big the gap to v12's
+scores above can be, not what to expect on other days. v13 was not adopted, and its files are not committed.
 
 ## On the boat (Xavier NX, at 640)
 
@@ -254,12 +255,13 @@ batch. Each batch therefore has about 83 ms.
   no guide here: on DeepStream it is not the inference cost):
 
   ```bash
-  curl -s 'localhost:7000/events/recent?n=200' | python3 -c "import json,sys,time; from datetime import datetime as d; e=json.load(sys.stdin); now=time.time(); t=lambda x: d.fromisoformat(x['timestamp'].replace('Z','+00:00')).timestamp(); print({c: round(sum(1 for x in e if x['camera']==c and t(x)>now-5)/5,1) or 'STALE' for c in {x['camera'] for x in e}})"
+  python3 -c "import json,time,urllib.request as u; from datetime import datetime as d; g=lambda p: json.load(u.urlopen('http://localhost:7000'+p)); cams=g('/cameras'); e=g('/events/recent?n=200'); now=time.time(); t=lambda x: d.fromisoformat(x['timestamp'].replace('Z','+00:00')).timestamp(); print({c: round(sum(1 for x in e if x['camera']==c and t(x)>now-5)/5,1) or 'STALE' for c in cams})"
   ```
 
-  It counts only the last 5 s of wall-clock time, so a camera that has stopped
-  shows `STALE` rather than its old rate. Each camera should come close to `server.target_fps` (12 here; 6–12/s
-  depending on the setting). Clearly fewer means it is not keeping up.
+  It prints every camera from `GET /cameras` and counts only the last 5 s of
+  wall-clock time, so a camera that has stopped shows `STALE` rather than its
+  old rate or nothing. Each camera should come close to `server.target_fps`
+  (12 here; 6–12/s depending on the setting). Clearly fewer means it is not keeping up.
 - **GPU load:** `tegrastats` shows GPU load as `GR3D_FREQ`. Pinned at ~99% means
   it is not keeping up.
 - **The picture:** on the MJPEG view (`/stream/forward.mjpg`), the overlay
