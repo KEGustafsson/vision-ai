@@ -5,7 +5,11 @@ mock_source: synthetic   # set to a video file path, or use RTSP urls below
 
 detector:
   backend: torch-cpu
-  model_pt: yolo11n.pt
+  # The archipelago model (v12) and its weights, as a pair: the service refuses
+  # weights whose classes do not match the model. For the stock COCO model set
+  # VISION_DETECTOR_MODEL=coco and VISION_MODEL_PT=yolo11n.pt.
+  model: archipelago
+  model_pt: archipelago.pt
   confidence: 0.35
 
 server:

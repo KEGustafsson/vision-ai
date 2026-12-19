@@ -33,6 +33,42 @@ dest=$ds_dir/yolo11n_ds.onnx
 # engines go too: nvinfer rebuilds them on first use. Source builds, which
 # bind-mount the git checkout's deepstream/, never set it: their files belong
 # to the checkout.
+#
+# The archipelago model is the exception. The image ships one, but the
+# operator may have copied another over it (their own training, or the 640
+# export on a Xavier), and an image update must not silently swap a model out
+# from under them. Each refresh therefore records the sha256 of the
+# archipelago*.onnx it installs in .<name>.shipped, and replaces a volume's
+# copy only when it is missing, identical to the image's, or still the one an
+# image shipped. Any other file there is the operator's and is kept (its
+# engine still goes with the rest, and is rebuilt from it).
+sync_model() {
+    src=$1
+    name=$2
+    target="$ds_dir/$name"
+    shipped="$ds_dir/.$name.shipped"
+    new=$(sha256sum "$src")
+    new=${new%% *}
+    if [ -e "$target" ]; then
+        if ! cur=$(sha256sum "$target"); then
+            echo "deepstream-entrypoint: kept $name: cannot hash it to tell" \
+                 "whether an image shipped it" >&2
+            return 0
+        fi
+        cur=${cur%% *}
+        was=$(cat "$shipped" 2>/dev/null) || was=""
+        if [ "$cur" != "$new" ] && [ "$cur" != "$was" ]; then
+            echo "deepstream-entrypoint: kept your $name (not the one an image" \
+                 "shipped); the image's copy is $src"
+            return 0
+        fi
+    fi
+    cp "$src" "$target.tmp"
+    mv -f "$target.tmp" "$target"
+    printf '%s\n' "$new" > "$shipped.tmp"
+    mv -f "$shipped.tmp" "$shipped"
+}
+
 if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ]; then
     want=$(cat "$image_dir/.image-id")
     have=$(cat "$ds_dir/.image-id" 2>/dev/null || true)
@@ -45,7 +81,13 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
         rm -f "$ds_dir"/*.engine
         for f in "$image_dir"/* "$image_dir"/.[!.]*; do
             [ -e "$f" ] || continue                  # an unmatched glob
-            [ "$(basename "$f")" = ".image-id" ] && continue
+            name=$(basename "$f")
+            [ "$name" = ".image-id" ] && continue
+            case "$name" in
+                archipelago*.onnx)
+                    sync_model "$f" "$name"
+                    continue ;;
+            esac
             cp -R "$f" "$ds_dir"/
         done
         cp "$image_dir/.image-id" "$ds_dir/.image-id.tmp"

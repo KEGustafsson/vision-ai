@@ -31,16 +31,18 @@ samples/*.mov
 models/*.engine
 deepstream/*.engine
 
-# Archipelago model weights: never baked into an image. They are AGPL-3.0
-# (Ultralytics), and a user may write a privately trained, non-redistributable
-# model (e.g. one trained on LaRS) to these paths. They are user-managed: the
-# operator copies them into the deepstream volume / models dir (or the source
-# build bind-mounts them), and because the image carries no copy, the release
-# entrypoint's refresh from the image (VISION_DS_SYNC_FROM_IMAGE) never
-# overwrites the user's file. pgie_archipelago.txt and its labels stay in.
-deepstream/archipelago.onnx
-deepstream/archipelago*.onnx
-models/archipelago*.pt
+# Archipelago model weights. The default model, deepstream/archipelago.onnx and
+# models/archipelago.pt, IS baked in: the images run it out of the box. They
+# are the committed v12 files (AGPL-3.0, from Ultralytics YOLO11; see
+# training/archipelago_models/v12/README.md) in a CI build, but a local build
+# bakes in whatever is at those paths in the working tree, so never push an
+# image built over a privately trained, non-redistributable model (e.g. one
+# trained on LaRS). On a release install the entrypoint's refresh from the
+# image (VISION_DS_SYNC_FROM_IMAGE) keeps an archipelago.onnx the operator
+# copied in instead (see scripts/deepstream_entrypoint.sh). Any other
+# archipelago file (archipelago_640.onnx, a trial's weights) stays out.
+deepstream/archipelago?*.onnx
+models/archipelago?*.pt
 # export's staging copy (.archipelago.exporting.onnx) and any other hidden model
 # file: never in an image, even if an export was interrupted or runs alongside.
 deepstream/.*.onnx

@@ -3,9 +3,11 @@
 The `deepstream` backend — a fully GPU-resident alternative to the Ultralytics/
 TensorRT `jetson` backend covered in
 [Jetson setup & deployment](jetson-setup.md). It's a **different pipeline**,
-not a tuning variant: both default to the same model generation (YOLO11n), but
-a different tracker (NvDCF vs BoT-SORT), different image
-(`Dockerfile.deepstream` vs `Dockerfile`), different compose file. It shares
+not a tuning variant: a different default model (the archipelago YOLO11s
+here, the stock COCO YOLO11n on `jetson`; see
+[Detection model selection](#detection-model-selection)), a different tracker
+(NvDCF vs BoT-SORT), different image (`Dockerfile.deepstream` vs `Dockerfile`),
+different compose file. It shares
 only the basics with the
 Ultralytics path — see [Jetson setup & deployment](jetson-setup.md) for:
 
@@ -477,6 +479,11 @@ docker compose -f docker-compose.deepstream.xavier.yml up -d
 (`imgsz` also drives the NvDCF `tracker_width`; see the coupling note in
 `config/deepstream.yaml`.)
 
+These steps rebuild the `coco` ONNX. The default `archipelago` model is a
+committed file, not built by the image: for 640 on this board use v12's
+`archipelago_640.onnx` with `detector.imgsz: 640`, as in
+[v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
+
 ### Tracker parameter differences
 
 `deepstream/nvdcf_config.yml` is shared by both boards. The NvDCF library parses
@@ -744,25 +751,40 @@ together. Pick it with `detector.model` in `config/deepstream.yaml` (or the
 
 | `detector.model` | nvinfer config | classes |
 |---|---|---|
-| `coco` (default) | `deepstream/pgie_yolo11n.txt` | 80 COCO (person, vessel, buoy, …) |
+| `coco` | `deepstream/pgie_yolo11n.txt` | 80 COCO (person, vessel, buoy, …) |
 | `forward-watch` | `deepstream/pgie_forward_watch.txt` | 6 marine (ship, boat, debris, buoy, kayak, log) |
 | `marine-surveillance` | `deepstream/pgie_marine_surveillance.txt` | 7 marine (boat, buoy, kayak, sailboat, speedboat, vessel, warship) |
-| `archipelago` | `deepstream/pgie_archipelago.txt` | 5 (person, boat, sailboat, ship, buoy): COCO + ABOships-PLUS, you train it; see [training-archipelago.md](training-archipelago.md) |
+| `archipelago` (default) | `deepstream/pgie_archipelago.txt` | 5 (person, boat, sailboat, ship, buoy): COCO + ABOships-PLUS; see [training-archipelago.md](training-archipelago.md) |
 
-The archipelago ONNX is never baked into an image (`.dockerignore` keeps
-`archipelago*.onnx` out of the build context): put `archipelago.onnx` in the
-bind-mounted `vision-service/deepstream/` (source build) or copy it into the
-`deepstream` volume (release image), as in
-[training-archipelago.md](training-archipelago.md#use-it).
+The images ship the default model: `deepstream/archipelago.onnx`, the
+committed v12 export at 768 (`.dockerignore` lets in that one file and keeps
+every other `archipelago*.onnx` out). A source build bind-mounts
+`vision-service/deepstream/`, which holds the same file in a clone. It is a
+YOLO11s, about three times the GPU of `coco`. On an Orin Nano Super (8 GB)
+with two cameras at 768 it runs at about 6 frames/s per camera, and memory is
+tight: the first start can retry a few times on GPU memory allocation before it
+settles. On a Xavier NX, 768 is heavy; run v12's 640 export instead, as in
+[v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
+Against `coco` it finds more people (person recall 0.766 against 0.653 at
+confidence 0.35) with a little lower person precision (0.845 against 0.897).
+
+It needs Signal K plugin 0.2.0 or newer: an older plugin drops all of its
+vessels before collision and dark-target alerting, even though the boxes show
+on the overlay. **Upgrade the plugin before the container.** For the stock COCO
+model, set `VISION_DETECTOR_MODEL=coco`. To run your own archipelago export,
+or the Xavier's 640 file, put it in place of `archipelago.onnx` as in
+[training-archipelago.md](training-archipelago.md#use-it); on a release install
+an image update keeps that copy.
 
 All models use a deepstream-yolo-compatible YOLO ONNX and the SAME custom parser
 (YOLO11 shares YOLOv8's output layout) — only the ONNX weights, input size, label
 file, and `num-detected-classes` differ, so switching is purely a config change.
-(`coco` is YOLO11n at 768×768; the marine models are YOLOv8n/s at 640×640.)
+(`archipelago` is YOLO11s and `coco` YOLO11n, both at 768×768; the marine
+models are YOLOv8n/s at 640×640.)
 
-`coco` keeps person/man-overboard detection; `forward-watch` drops it but adds
-debris/kayak/log. The `forward-watch.onnx` is **not** vendored — fetch it before
-building the image so `COPY deepstream` bakes it in:
+`archipelago` and `coco` keep person/man-overboard detection; `forward-watch`
+drops it but adds debris/kayak/log. The `forward-watch.onnx` is **not**
+vendored — fetch it before building the image so `COPY deepstream` bakes it in:
 
 ```bash
 python3 scripts/download_forward_watch.py     # downloads AND converts → deepstream/forward-watch.onnx
@@ -805,8 +827,8 @@ in `config/deepstream.yaml`, delete any stale
 `marine-surveillance.onnx_b*_gpu0_fp16.engine`, and **restart** the container (no
 image rebuild needed; nvinfer rebuilds the engine on first start). Rebuild the
 image only when you want it baked in for a clean redeploy. **No person class →
-man-overboard detection is off while this model is active**; keep `coco` if MOB
-matters.
+man-overboard detection is off while this model is active**; keep `archipelago`
+or `coco` if MOB matters.
 
 ## Troubleshooting
 

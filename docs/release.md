@@ -28,12 +28,19 @@ Tags:
 - `edge-<variant>`: the latest build of `main`. The compose files in `deploy/`
   of a git checkout use these.
 
-The CPU, TensorRT and DeepStream images carry the YOLO11n weights. Each
-DeepStream image also carries the ONNX and the nvinfer parser for its
-DeepStream version. The TensorRT engine is never in an image, because an
-engine only runs on the board and TensorRT version that built it. Nor is the
-archipelago model (AGPL weights you may have trained privately): copy it into
-the volume yourself ([training-archipelago.md](training-archipelago.md#use-it)).
+The CPU, TensorRT and DeepStream images carry the YOLO11n weights and the
+archipelago model's weights (`models/archipelago.pt`, v12). Each DeepStream
+image also carries the ONNX files (the COCO one and `archipelago.onnx`) and
+the nvinfer parser for its DeepStream version. The TensorRT engine is never in
+an image, because an engine only runs on the board and TensorRT version that
+built it.
+
+The DeepStream and CPU images run the archipelago model by default; the
+TensorRT image stays on COCO, since its engine is built on the board. The
+archipelago model needs Signal K plugin 0.2.0 or newer (see [Update](#update)). For the stock COCO
+model, set `VISION_DETECTOR_MODEL=coco` in `.env` (on CPU also
+`VISION_MODEL_PT=yolo11n.pt`). To run your own model, or v12's 640 export on a
+Xavier, see [training-archipelago.md](training-archipelago.md#use-it).
 
 Run the image whose version matches the Signal K plugin. Both sides use the
 `DetectionEvent` contract (`docs/event-schema.md`), and a matching release is
@@ -44,12 +51,12 @@ always points at its own version.
 
 The steps are the same for every variant: download its compose file, save
 the camera addresses, and start it. Run them on the computer that has the
-GPU and can reach the cameras. Replace `0.2.0` with the plugin's version
+GPU and can reach the cameras. Replace `0.3.0` with the plugin's version
 (shown in the Signal K App Store):
 
 ```bash
 mkdir -p ~/vision-ai && cd ~/vision-ai
-curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
+curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.3.0/docker-compose.deepstream.yml
 ```
 
 ```bash
@@ -125,20 +132,34 @@ that proxy's address.
 
 ## Update
 
-Download the compose file of the new release and start it again. Docker
+**Update the Signal K plugin first**, to the same version as the container.
+From release 0.3.0 on, the DeepStream and CPU images run the archipelago
+model by default, so an update from an older release switches them from COCO
+to a model that reports vessels as `boat`, `sailboat` and `ship`.
+A plugin older than 0.2.0 drops all of them before collision and dark-target
+alerting, even though the boxes still show on the video overlay. If the plugin
+cannot be updated yet, set `VISION_DETECTOR_MODEL=coco` in `.env` (on CPU also
+`VISION_MODEL_PT=yolo11n.pt`) before updating the container. A calibration
+config folder copied out of an older image (see [Calibrate](#calibrate)) still
+selects `coco`; see
+[training-archipelago.md](training-archipelago.md#use-it) to switch it.
+
+Then download the compose file of the new release and start it again. Docker
 pulls the new image and replaces the container:
 
 ```bash
 cd ~/vision-ai
-curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
+curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.3.0/docker-compose.deepstream.yml
 docker compose -f docker-compose.deepstream.yml up -d
 ```
 
 On DeepStream the container notices that the image changed and, on its first
 start, copies the new image's ONNX, pgie configs and labels into its volume
 and deletes every engine in it, then builds a new one (several minutes again).
-Files you added, such as another model's ONNX (`archipelago.onnx`), are kept,
-but their engines are deleted too, so the first start with that model rebuilds its engine as well.
+Files you added, such as another model's ONNX, are kept, and so is an
+`archipelago.onnx` you copied over the image's: the refresh replaces that file
+only while it is missing or one an image shipped. Their engines are deleted
+too, so the first start with that model rebuilds its engine as well.
 An edit made inside the volume to one of the image's own files (say a pgie
 setting) is replaced: keep such tuning in a source build, or re-apply it. If a
 refresh is interrupted, the next start runs it again. The same happens when
@@ -146,14 +167,12 @@ you pull a new `edge` image, so it never runs the previous image's model or
 settings.
 
 On the TensorRT variant, build the engine again with the `export_engine.py`
-step: its `models` volume is named per release (`vision-ai-models-0.2.0`, …),
+step: its `models` volume is named per release (`vision-ai-models-0.3.0`, …),
 so a new release starts without one rather than with one built for an older
 TensorRT. On `edge` that volume is shared between builds; after pulling a new
 `edge` image, run `docker compose -f deploy/docker-compose.jetson.yml down -v`
 before building the engine again. List and remove old volumes with
 `docker volume ls` and `docker volume rm`.
-
-Update the Signal K plugin to the same version.
 
 ## Calibrate
 
@@ -182,7 +201,8 @@ image, or run offline. See [Jetson setup](jetson-setup.md) and
 `.github/workflows/docker-images.yml` builds every variant on a native runner
 for its architecture (GitHub's arm64 runners for the Jetson images, so nothing
 is built under emulation), bakes in the YOLO11n weights from a pinned
-Ultralytics release, and joins the per-architecture images into one tag. It
+Ultralytics release and the committed archipelago v12 files from the
+checkout, and joins the per-architecture images into one tag. It
 runs:
 
 - on every pull request that touches `vision-service/` or `deploy/`: all

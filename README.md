@@ -77,7 +77,7 @@ drift.
 
 | Component | Path | Stack |
 |-----------|------|-------|
-| Vision service | [`vision-service/`](vision-service/) | Python, FastAPI, OpenCV, YOLO11n (DeepStream, production) or Ultralytics YOLO11 (torch/TensorRT) |
+| Vision service | [`vision-service/`](vision-service/) | Python, FastAPI, OpenCV, YOLO11s archipelago model (DeepStream, production) or Ultralytics YOLO11 (torch/TensorRT) |
 | SignalK plugin | [`signalk-plugin/`](signalk-plugin/) | TypeScript, ws, ajv |
 
 ### From pixels to targets
@@ -197,10 +197,16 @@ alarm, so use a test server.
 
 The backend actually run in production (see [Demo](#demo)) — every stage runs
 on the GPU (see [DeepStream architecture](#deepstream-architecture) for the
-design). Default detection model is **YOLO11n** (COCO, 768×768) — the `jetson`/`torch-*`
-backends below run the same YOLO11n weights (COCO, 640×640) via Ultralytics
-instead of DeepStream's nvinfer. Two marine-tuned alternatives (YOLOv8-based)
-are also selectable; see
+design). Default detection model is **archipelago** (v12: YOLO11s fine-tuned on
+COCO + ABOships-PLUS, 5 classes person/boat/sailboat/ship/buoy, 768×768), which
+the images ship. It costs about three times the GPU of the stock COCO
+**YOLO11n** (768×768), which stays selectable with `VISION_DETECTOR_MODEL=coco`.
+It needs Signal K plugin 0.2.0 or newer: upgrade the plugin before the
+container (see [The archipelago model](docs/training-archipelago.md#use-it)).
+The `cpu` mode defaults to archipelago as well; the `jetson` backend below stays
+on the COCO YOLO11n weights (640×640) via Ultralytics, because its TensorRT
+engine is built on the board and no image can ship it. Two marine-tuned
+alternatives (YOLOv8-based) are also selectable; see
 [Detection model selection](docs/jetson-deepstream.md#detection-model-selection).
 The image builds from a clean clone in one command (it exports the ONNX and
 supplies the nvinfer parser itself; nvinfer builds the TensorRT engine on first

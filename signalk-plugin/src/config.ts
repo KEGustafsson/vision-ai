@@ -167,8 +167,9 @@ export function schema(): object {
           '"Vessel" means any vessel: it also covers Boat / Sailboat / Ship / ' +
           'Speedboat / Warship, so it works with every model. Pick a subtype ' +
           'without "Vessel" to surface only that kind. ' +
-          'Person / Vessel / Buoy work with the stock COCO model; the archipelago ' +
-          'model produces Person / Boat / Sailboat / Ship / Buoy; Debris / ' +
+          'The default archipelago model produces Person / Boat / Sailboat / ' +
+          'Ship / Buoy (all covered by Person / Vessel / Buoy); the COCO model ' +
+          'produces Person / Vessel / Buoy; Debris / ' +
           'Kayak / Log require the forward-watch model; Speedboat / Warship ' +
           'require the marine-surveillance model, which also has Boat / Sailboat (see ' +
           'detector.model in deepstream.yaml). The plugin warns if you pick ' +

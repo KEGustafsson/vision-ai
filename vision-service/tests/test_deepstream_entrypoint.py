@@ -147,7 +147,91 @@ def test_writes_the_identity_last(tmp_path):
     loop = script.index('for f in "$image_dir"/*')
     commit = script.index('mv -f "$ds_dir/.image-id.tmp" "$ds_dir/.image-id"')
     assert loop < commit
-    assert '[ "$(basename "$f")" = ".image-id" ] && continue' in script
+    assert '[ "$name" = ".image-id" ] && continue' in script
+
+
+# ── the shipped archipelago model vs one the operator copied in ───────────────
+SHIPPED = ".archipelago.onnx.shipped"
+
+
+def _ship(t: dict, onnx: str) -> None:
+    (t["image"] / "archipelago.onnx").write_text(onnx)
+
+
+def test_a_fresh_volume_gets_the_shipped_model_and_its_record(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
+    assert (t["vol"] / SHIPPED).exists()
+
+
+def test_an_image_update_replaces_the_model_an_image_shipped(tmp_path):
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+    assert "kept your" not in r.stdout
+
+
+def test_a_model_the_operator_copied_over_the_shipped_one_is_kept(tmp_path):
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["vol"] / "archipelago.onnx").write_text("their 640 export\n")
+    (t["vol"] / "archipelago.onnx_b2_gpu0_fp16.engine").write_text("engine\n")
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "their 640 export\n"
+    assert "kept your archipelago.onnx" in r.stdout
+    # Its engine goes with every other one and is rebuilt from their file.
+    assert not list(t["vol"].glob("*.engine"))
+    # The rest of the volume is still refreshed.
+    assert (t["vol"] / "pgie_yolo11n.txt").read_text() == "new pgie\n"
+
+
+def test_a_model_copied_in_before_images_shipped_one_is_kept(tmp_path):
+    # Before images carried the model, any archipelago.onnx in a volume was
+    # copied in by hand: with no record it is the operator's.
+    t = _tree(tmp_path)
+    _old_volume(t["vol"])
+    (t["vol"] / "archipelago.onnx").write_text("their v11\n")
+    _ship(t, "v12\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "their v11\n"
+    assert not (t["vol"] / SHIPPED).exists()
+
+
+def test_a_copy_docker_filled_from_the_image_counts_as_shipped(tmp_path):
+    # Docker fills a new named volume from the image's deepstream/ before the
+    # first start, so the model is there with no record yet; being identical to
+    # the image's, it is recorded as shipped and later updates replace it.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    (t["vol"] / "archipelago.onnx").write_text("v12\n")
+    assert _run(t, sync=True).returncode == 0
+    assert (t["vol"] / SHIPPED).exists()
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    assert _run(t, sync=True).returncode == 0
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+
+
+def test_a_source_checkout_never_gets_a_shipped_record(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    (t["vol"] / "archipelago.onnx").write_text("checkout's model\n")
+    assert _run(t, sync=False).returncode == 0
+    assert (t["vol"] / "archipelago.onnx").read_text() == "checkout's model\n"
+    assert not (t["vol"] / SHIPPED).exists()
 
 
 # ── an engine is tied to the ONNX it was built from ───────────────────────────

@@ -271,9 +271,12 @@ class DetectorConfig(BaseModel):
     #                            (boat/buoy/kayak/sailboat/speedboat/vessel/warship);
     #                            NO person -> no man-overboard. Train on-box via
     #                            training/train_marine_surveillance.py.
-    #   "archipelago"         -> COCO + ABOships-PLUS YOLO11n, 5 classes
+    #   "archipelago"         -> COCO + ABOships-PLUS YOLO11s (v12), 5 classes
     #                            (person/boat/sailboat/ship/buoy); keeps
-    #                            man-overboard. Train via training/train_archipelago.py.
+    #                            man-overboard. The model config/deepstream.yaml
+    #                            and config/cpu.yaml select, shipped in the images.
+    # "coco" stays the default here because it pairs with model_pt/model_engine's
+    # YOLO11n defaults; the mode YAMLs set the model and its weights together.
     # See app/detector/classmap.py (MODEL_PGIE_CONFIG) for the registry.
     # Constrained to the known registry keys so a typo fails fast at config
     # load instead of silently falling back to the COCO class map and

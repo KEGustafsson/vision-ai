@@ -65,3 +65,47 @@ def test_mounted_yaml_model_survives_empty_compose_env(monkeypatch, tmp_path):
     s = config.load_settings()
     assert s.detector.model == "coco"
     assert s.detector.model_pt == "yolo11n.pt"
+
+
+# --- the default model ---------------------------------------------------------
+_ROOT = config.CONFIG_DIR.parent
+
+
+def _shipped_settings(monkeypatch, mode: str):
+    monkeypatch.setenv("VISION_MODE", mode)
+    for var in _MODEL_VARS:
+        monkeypatch.delenv(var, raising=False)
+    return config.load_settings()
+
+
+def test_deepstream_runs_the_archipelago_model_the_images_ship(monkeypatch):
+    # Orin and Xavier both read config/deepstream.yaml. Its model must be one
+    # whose ONNX is in deepstream/ (baked into the image, and in the checkout a
+    # source build mounts), or nvinfer would start with no detector.
+    from app.detector.classmap import MODEL_PGIE_CONFIG
+
+    s = _shipped_settings(monkeypatch, "deepstream")
+    assert s.detector.model == "archipelago"
+    pgie = _ROOT / "deepstream" / MODEL_PGIE_CONFIG[s.detector.model]
+    onnx = [
+        line.split("=", 1)[1].strip()
+        for line in pgie.read_text().splitlines()
+        if line.split("=", 1)[0].strip() == "onnx-file"
+    ]
+    assert onnx == ["archipelago.onnx"]
+    assert (_ROOT / "deepstream" / onnx[0]).is_file()
+
+
+def test_cpu_runs_the_archipelago_model_with_its_own_weights(monkeypatch):
+    # The model and its weights are set as a pair: the service refuses weights
+    # whose classes do not match the model.
+    s = _shipped_settings(monkeypatch, "cpu")
+    assert (s.detector.model, s.detector.model_pt) == ("archipelago", "archipelago.pt")
+    assert (_ROOT / "models" / "archipelago.pt").is_file()
+
+
+def test_jetson_stays_on_coco_until_an_archipelago_engine_is_built(monkeypatch):
+    # The TensorRT engine is built on the host, so no image can ship an
+    # archipelago one; defaulting to it would refuse to start.
+    s = _shipped_settings(monkeypatch, "jetson")
+    assert (s.detector.model, s.detector.model_engine) == ("coco", "yolo11n.engine")

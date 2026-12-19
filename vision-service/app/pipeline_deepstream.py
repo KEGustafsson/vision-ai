@@ -1268,8 +1268,9 @@ class DeepStreamPipeline:
         # nvinfer: TensorRT inference. Reads the batched NVMM buffer directly —
         # no host-side copy. Uses custom deepstream-yolo parser for YOLOv8-format
         # output (YOLO11 shares the same layout, so the SAME .so parses both —
-        # see config/deepstream.yaml). The default `coco` model is YOLO11n; the
-        # config (and thus the model) is selected by detector.model above.
+        # see config/deepstream.yaml). The default `archipelago` model is a
+        # YOLO11s, `coco` a YOLO11n; the config (and thus the model) is
+        # selected by detector.model above.
         pgie = make("nvinfer", "pgie",
                     config_file_path=pgie_cfg,
                     batch_size=n)

@@ -47,9 +47,11 @@ chosen by `VISION_MODE`/`detector.backend`; all of them emit the identical
   inference + tracking (BoT-SORT with camera-motion compensation by default —
   see [Tracking stability](tracking-stability.md)) in Python.
 - **`deepstream`** — a fully GPU-resident NVIDIA DeepStream pipeline
-  (`pipeline_deepstream.py`). Default detection model is **YOLO11n** (COCO,
-  768×768) — the same model generation as the other backends above (they run
-  it at 640×640 instead); two YOLOv8-based marine alternatives are also
+  (`pipeline_deepstream.py`). Default detection model is **archipelago**
+  (v12: YOLO11s on COCO + ABOships-PLUS, 5 classes, 768×768), shipped in the
+  images; `cpu` mode defaults to it too, while `jetson` stays on the stock COCO
+  **YOLO11n** at 640×640 (its TensorRT engine is built on the board). `coco`
+  (YOLO11n, 768×768) and two YOLOv8-based marine alternatives are also
   selectable
   (see [Detection model selection](jetson-deepstream.md#detection-model-selection)).
   Frames stay in NVMM end to end:
