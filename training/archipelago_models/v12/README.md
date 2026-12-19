@@ -60,28 +60,34 @@ same defaults that `all` uses. v12's run in steps was:
 
 ```bash
 T=training/train_archipelago.py
-python3 $T fetch-coco --reselect --person-images 16000
-python3 $T prepare --data WORK/dataset_p16000 --abo ~/Downloads/ABOships-PLUS.zip --abo-split published
-python3 $T harmonize --device 0 --data WORK/dataset_p16000 --abo-teacher WORK/runs/teacher/weights/best.pt
-python3 $T train --device 0 --batch -1 --data WORK/dataset_p16000 --name archipelago_v12 \
-    --model yolo11s.pt --optimizer SGD --lr0 0.002
-python3 $T export --data WORK/dataset_p16000 --weights WORK/runs/archipelago_v12/weights/best.pt \
-    --out WORK/export_v12/archipelago.onnx --pt-out WORK/export_v12/archipelago.pt
-python3 $T export --weights WORK/export_v12/archipelago.pt --imgsz 640 \
-    --out WORK/export_v12_640/archipelago.onnx --pt-out WORK/export_v12_640/archipelago.pt
+WORK=training/_archipelago   # the default work folder; every step must use the same one
+python3 $T fetch-coco --work "$WORK" --reselect --person-images 16000
+python3 $T prepare --work "$WORK" --data "$WORK/dataset_p16000" \
+    --abo ~/Downloads/ABOships-PLUS.zip --abo-split published
+python3 $T harmonize --work "$WORK" --device 0 --data "$WORK/dataset_p16000" \
+    --abo-teacher "$WORK/runs/teacher/weights/best.pt"
+python3 $T train --work "$WORK" --device 0 --batch -1 --data "$WORK/dataset_p16000" \
+    --name archipelago_v12 --model yolo11s.pt --optimizer SGD --lr0 0.002
+python3 $T export --work "$WORK" --data "$WORK/dataset_p16000" \
+    --weights "$WORK/runs/archipelago_v12/weights/best.pt" \
+    --out "$WORK/export_v12/archipelago.onnx" --pt-out "$WORK/export_v12/archipelago.pt"
+python3 $T export --work "$WORK" --weights "$WORK/export_v12/archipelago.pt" --imgsz 640 \
+    --out "$WORK/export_v12_640/archipelago.onnx" --pt-out "$WORK/export_v12_640/archipelago.pt"
 ```
 
 The first export is the committed 768 `archipelago.onnx`; the second is
 `archipelago_640.onnx` here.
 
-`WORK` is the work folder (`training/_archipelago/` by default), and
-`runs/teacher` is the teacher trained for v1 (the `teacher` step with
-`--epochs 60 --batch -1`, the other settings default).
+To use another work folder, change `WORK`: each step reads and writes only
+under its `--work`, so all of them need the same value. `$WORK/runs/teacher`
+is the teacher trained for v1 (`teacher --work "$WORK" --epochs 60 --batch -1`,
+the other settings default).
 
 The run used AutoBatch on a 6 GB RTX 2060 (batch 10), 150 epochs at most with
 early stopping (patience 40), seed 0, and imgsz 768. It stopped at epoch 125;
 the best epoch was 85. Sixteen GPU faults were resumed from `last.pt`
-(`YOLO("WORK/runs/archipelago_v12/weights/last.pt").train(resume=True)`), and
+(`YOLO("$WORK/runs/archipelago_v12/weights/last.pt").train(resume=True)`, with
+the path written out), and
 training took about a day. A GPU run is not bit-for-bit repeatable, so a
 rerun gives a model within about 0.01 of these scores, not the same file.
 
