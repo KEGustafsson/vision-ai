@@ -11,6 +11,7 @@ image whenever the image's build identity changes.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import subprocess
@@ -223,6 +224,69 @@ def test_a_copy_docker_filled_from_the_image_counts_as_shipped(tmp_path):
     _ship(t, "v13\n")
     assert _run(t, sync=True).returncode == 0
     assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+
+
+def _docker_fill(t: dict, onnx: str) -> None:
+    """A new named volume as Docker fills it from an image's deepstream/: the
+    shipped model and the record the Dockerfile writes beside it."""
+    (t["vol"] / "archipelago.onnx").write_text(onnx)
+    digest = hashlib.sha256(onnx.encode()).hexdigest()
+    (t["vol"] / SHIPPED).write_text(digest + "\n")
+
+
+@pytest.mark.parametrize("first_refresh", ["none", "interrupted"])
+def test_a_docker_filled_model_stays_the_images_whichever_image_starts_first(
+    tmp_path, first_refresh
+):
+    # Docker filled the volume from image 1, but image 1's own first refresh
+    # never ran, or stopped before it listed the model. Image 2 must still
+    # replace image 1's model rather than keep it as the operator's.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    _docker_fill(t, "v12\n")
+    if first_refresh == "interrupted":
+        mv = shutil.which("mv")
+        r = _sync_with(
+            t,
+            tmp_path,
+            mv=(
+                "for a; do last=$a; done\n"
+                f'case "$last" in */{SHIPPED}) exit 1;; esac\n'
+                f'exec {mv} "$@"'
+            ),
+        )
+        assert r.returncode != 0, "the shimmed mv was expected to stop the refresh"
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+    assert "kept your" not in r.stdout
+
+
+def test_the_images_own_record_never_replaces_the_volumes_history(tmp_path):
+    # Every image carries a record of just its own model; copying it over the
+    # volume's would forget the models earlier images installed.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    (t["image"] / SHIPPED).write_text(hashlib.sha256(b"v13\n").hexdigest() + "\n")
+    assert _run(t, sync=True).returncode == 0
+    listed = (t["vol"] / SHIPPED).read_text().split()
+    assert hashlib.sha256(b"v12\n").hexdigest() in listed
+    assert hashlib.sha256(b"v13\n").hexdigest() in listed
+
+
+@pytest.mark.parametrize("dockerfile", ["Dockerfile.deepstream", "Dockerfile.deepstream.xavier"])
+def test_the_image_ships_a_record_of_its_model(dockerfile):
+    # The record has to be in deepstream/ before Docker can fill a volume
+    # from it, i.e. written before deepstream-image/ is copied from it.
+    text = (SCRIPT.parent.parent / dockerfile).read_text()
+    record = text.index('> "deepstream/.$(basename "$f").shipped"')
+    assert "sha256sum" in text[text.rindex("RUN ", 0, record) : record]
+    assert record < text.index("cp -R deepstream deepstream-image")
 
 
 def _sync_with(t: dict, tmp_path: Path, **tools: str) -> subprocess.CompletedProcess:

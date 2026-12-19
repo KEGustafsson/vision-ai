@@ -394,6 +394,11 @@ def _load_yaml(path: Path) -> dict:
         return yaml.safe_load(fh) or {}
 
 
+# The torch weights the images ship for a model (models/ in the image). Only a
+# model with shipped weights can be paired automatically; see _apply_env.
+_SHIPPED_PT = {"coco": "yolo11n.pt", "archipelago": "archipelago.pt"}
+
+
 def _apply_env(raw: dict) -> dict:
     """Overlay VISION_* environment variables onto the raw config dict."""
     env = os.environ
@@ -420,7 +425,21 @@ def _apply_env(raw: dict) -> dict:
     # Model selector (coco | forward-watch | marine-surveillance | archipelago);
     # see DetectorConfig.model.
     if env.get("VISION_DETECTOR_MODEL"):
-        det["model"] = env["VISION_DETECTOR_MODEL"]
+        model = env["VISION_DETECTOR_MODEL"]
+        # A selector changed alone keeps its pair: while the YAML still has the
+        # weights an image ships for its own model, the new model gets the
+        # weights an image ships for it. Otherwise VISION_DETECTOR_MODEL=coco
+        # over cpu.yaml's archipelago would load archipelago.pt, which the
+        # torch backend refuses to decode as COCO, leaving no detector.
+        was = det.get("model", "coco")
+        if (
+            not env.get("VISION_MODEL_PT")
+            and model != was
+            and model in _SHIPPED_PT
+            and det.get("model_pt", "yolo11n.pt") == _SHIPPED_PT.get(was)
+        ):
+            det["model_pt"] = _SHIPPED_PT[model]
+        det["model"] = model
     # Per-camera URL overrides
     cams = {c["name"]: c for c in raw.get("cameras", [])}
     if "VISION_CAMERA_FORWARD_URL" in env and "forward" in cams:

@@ -44,7 +44,8 @@ dest=$ds_dir/yolo11n_ds.onnx
 # still goes with the rest, and is rebuilt from it). The new hash is listed
 # BEFORE the file is replaced, so a refresh interrupted at any point leaves a
 # model whose hash is listed, and the next refresh, with whatever image, still
-# treats it as an image's rather than the operator's.
+# treats it as an image's rather than the operator's. The image also ships its
+# own record in deepstream/, so a volume Docker fills from it starts with one.
 sync_model() {
     src=$1
     name=$2
@@ -88,6 +89,10 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
             case "$name" in
                 archipelago*.onnx)
                     sync_model "$f" "$name"
+                    continue ;;
+                .*.shipped)
+                    # The image's own record: sync_model adds its hash to the
+                    # volume's, which must keep the history of every image.
                     continue ;;
             esac
             cp -R "$f" "$ds_dir"/

@@ -67,6 +67,48 @@ def test_mounted_yaml_model_survives_empty_compose_env(monkeypatch, tmp_path):
     assert s.detector.model_pt == "yolo11n.pt"
 
 
+@pytest.mark.parametrize(
+    "yaml_pair,env_model,want_pt",
+    [
+        # cpu.yaml's shipped pair, .env switched back to coco (an earlier guide
+        # said to set only the selector): coco's own weights come with it.
+        (("archipelago", "archipelago.pt"), "coco", "yolo11n.pt"),
+        (("coco", "yolo11n.pt"), "archipelago", "archipelago.pt"),
+        # weights the operator chose in the YAML are theirs: left alone
+        (("archipelago", "my-run.pt"), "coco", "my-run.pt"),
+        # no shipped weights for the new model: nothing to pair with
+        (("coco", "yolo11n.pt"), "forward-watch", "yolo11n.pt"),
+        # the same model: nothing changes
+        (("archipelago", "archipelago.pt"), "archipelago", "archipelago.pt"),
+    ],
+)
+def test_a_model_selected_alone_keeps_its_shipped_weights(
+    monkeypatch, yaml_pair, env_model, want_pt
+):
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", env_model)
+    monkeypatch.delenv("VISION_MODEL_PT", raising=False)
+    model, pt = yaml_pair
+    det = _apply_env({"detector": {"model": model, "model_pt": pt}})["detector"]
+    assert (det["model"], det["model_pt"]) == (env_model, want_pt)
+
+
+def test_set_weights_always_win_over_the_pairing(monkeypatch):
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "coco")
+    monkeypatch.setenv("VISION_MODEL_PT", "archipelago.pt")
+    det = _apply_env({"detector": {"model": "archipelago", "model_pt": "archipelago.pt"}})
+    assert det["detector"]["model_pt"] == "archipelago.pt"
+
+
+def test_switching_the_cpu_image_back_to_coco_by_selector_alone(monkeypatch):
+    # End to end over the shipped config/cpu.yaml.
+    monkeypatch.setenv("VISION_MODE", "cpu")
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "coco")
+    monkeypatch.setenv("VISION_MODEL_PT", "")
+    monkeypatch.delenv("VISION_MODEL_ENGINE", raising=False)
+    s = config.load_settings()
+    assert (s.detector.model, s.detector.model_pt) == ("coco", "yolo11n.pt")
+
+
 # --- the default model ---------------------------------------------------------
 _ROOT = config.CONFIG_DIR.parent
 

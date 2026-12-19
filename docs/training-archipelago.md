@@ -370,7 +370,8 @@ docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 
 An image update refreshes the volume from the image, but keeps an
 `archipelago.onnx` you copied in. `.archipelago.onnx.shipped` beside it lists
-the sha256 of every `archipelago.onnx` an image has installed there, and a
+the sha256 of every `archipelago.onnx` an image has installed there (each
+image brings a record of its own, so a volume Docker fills starts with one), and a
 refresh replaces the volume's copy only if it is missing, identical to the
 image's, or listed there. Any other file there (your own training, the
 640 export on a Xavier, or a model copied in before the images shipped one)
@@ -383,7 +384,10 @@ To go back to the image's model after copying your own in, remove your
 `archipelago.onnx`, its engine and the volume's `.image-id` while the service
 is stopped, then start it: the start refreshes the volume from the image (and
 rebuilds every engine, minutes). Use your installation's compose file: on a
-Xavier, `docker-compose.deepstream-xavier.yml` (it has its own volume):
+Xavier, `docker-compose.deepstream-xavier.yml` (it has its own volume). On a
+Xavier where you set `detector.imgsz` to 640 for the 640 export, first set it
+back to 768 in the mounted `config/deepstream.yaml`, so the start below picks
+it up:
 
 ```bash
 C="docker compose -f docker-compose.deepstream.yml"   # or docker-compose.deepstream-xavier.yml
@@ -392,9 +396,6 @@ $C run --rm --no-deps --entrypoint sh vision-service -c \
   'cd /opt/vision-service/deepstream && rm -f archipelago.onnx archipelago.onnx_b*.engine .image-id'
 $C up -d
 ```
-
-On a Xavier that also needs `detector.imgsz` back at 768 if you set it to 640
-(in the mounted `config/deepstream.yaml`).
 
 Source build (repository-root `docker-compose.deepstream.yml` or
 `docker-compose.deepstream.xavier.yml`): those bind-mount
@@ -505,12 +506,22 @@ archipelago, build its engine from `models/archipelago.pt` and select both in
 source build bind-mounts `vision-service/models/`, which holds it in a clone.
 Only for your own weights, copy them into the `models` volume first (that
 volume is per release, so copy them again after an update); the source build
-needs no `cp`:
+needs no `cp`.
+
+Docker fills that volume from the image only when the volume is created. A
+volume an earlier build of the same release created (the withdrawn first
+0.2.0 images did not carry `archipelago.pt`) keeps what it had. Check what
+the export will read with
+`docker compose -f docker-compose.jetson.yml run --rm vision-service ls -l models/`.
+If `archipelago.pt` is missing there, or is an older copy of yours, take the
+image's own first and copy it in with the `cp` step below:
+`docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago.pt`
+(use your release's version).
 
 ```bash
 docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
 docker compose -f docker-compose.jetson.yml cp \
-  archipelago.pt vision-service:/opt/vision-service/models/          # your own weights only
+  archipelago.pt vision-service:/opt/vision-service/models/          # only if copying one in (above)
 docker compose -f docker-compose.jetson.yml run --rm vision-service \
   python3 scripts/export_engine.py --weights models/archipelago.pt --imgsz 640 \
     --out models/archipelago.engine
@@ -531,9 +542,11 @@ file. In the compose file, uncomment two lines: `volumes:` and the
 `./archipelago.pt` entry under it. Leave the `./config` entry commented unless
 you have copied the config folder out first, as the file's header describes.
 In `.env`, set `VISION_DETECTOR_MODEL=archipelago` and
-`VISION_MODEL_PT=archipelago.pt` (or remove both lines): a `coco` /
-`yolo11n.pt` pair left there from switching back to coco would otherwise keep
-loading `yolo11n.pt` and ignore your weights. Run `up -d`. After replacing `archipelago.pt` later (the mount lines stay as
+`VISION_MODEL_PT=archipelago.pt`: a `coco` / `yolo11n.pt` pair left there from
+switching back to coco would otherwise keep loading `yolo11n.pt` and ignore
+your weights. Removing both lines instead works only when the config in use
+selects archipelago with `archipelago.pt` (the image's does; a `config/cpu.yaml`
+you mounted from an older release selects `coco` and `yolo11n.pt`). Run `up -d`. After replacing `archipelago.pt` later (the mount lines stay as
 they are), run `up -d --force-recreate vision-service`: the mount is of that
 one file, so the container must be recreated to see a file that was replaced
 rather than edited in place.

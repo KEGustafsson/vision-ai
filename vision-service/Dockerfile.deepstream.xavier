@@ -394,7 +394,18 @@ COPY --from=export /export/yolo11n_ds.onnx ./deepstream-default/yolo11n_ds.onnx
 # in, and drops the old engines, whenever the image changes. The identity is a
 # random value fixed at build time: a cache hit reuses it, which is right,
 # because then nothing above (base image, TensorRT, configs, ONNX) changed.
-RUN cp -R deepstream deepstream-image \
+#
+# The shipped archipelago model goes with a record of its sha256, so a volume
+# Docker fills from deepstream/ knows from the first start that this copy is an
+# image's and an update may replace it (sync_model in
+# scripts/deepstream_entrypoint.sh). Without the record, an update reaching a
+# volume before this image's own first start would keep the copy as the
+# operator's.
+RUN for f in deepstream/archipelago*.onnx; do \
+        [ -e "$f" ] || continue; \
+        sha256sum "$f" | cut -d' ' -f1 > "deepstream/.$(basename "$f").shipped"; \
+    done \
+    && cp -R deepstream deepstream-image \
     && cat /proc/sys/kernel/random/uuid > deepstream-image/.image-id
 
 # Entrypoint: seeds the default COCO ONNX into the (bind-mounted, possibly

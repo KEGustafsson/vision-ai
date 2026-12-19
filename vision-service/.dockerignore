@@ -47,8 +47,10 @@ models/archipelago?*.pt
 # file: never in an image, even if an export was interrupted or runs alongside.
 deepstream/.*.onnx
 models/.*.pt
-# a volume's engine records and export's lock files are per machine
+# a volume's engine records and export's lock files are per machine, and so is
+# a shipped-model record (the image writes its own: Dockerfile.deepstream)
 deepstream/.*.sha256
+deepstream/.*.shipped
 deepstream/.*.export-lock
 models/.*.export-lock
 
