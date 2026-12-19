@@ -1,8 +1,9 @@
-# archipelago v10 (YOLO11n), replaced by v11
+# archipelago v10 (YOLO11n), replaced by v11 and then v12
 
 > **Replaced by [v11](../v11/README.md)**, a YOLO11s that matches or beats
-> `coco` and v1 everywhere. v10's weights remain in git history at commit
-> `9812f57`. v10 is the fallback if v11 is too heavy for the board: it costs
+> `coco` and v1 everywhere, and since then by [v12](../v12/README.md), the
+> committed model. v10's weights remain in git history at commit
+> `9812f57`. v10 is the fallback if a YOLO11s is too heavy for the board: it costs
 > the same GPU as `coco`.
 
 v10's files were the ones at `vision-service/deepstream/archipelago.onnx` and

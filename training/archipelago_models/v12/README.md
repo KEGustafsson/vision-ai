@@ -1,8 +1,10 @@
-# archipelago v12: an alternative to v11 (YOLO11s, more people)
+# archipelago v12: the model to use (YOLO11s)
 
-v12 is v11's recipe trained on twice as many COCO pictures with people (16,000
-instead of 8,000). It is kept **next to v11, not instead of it**: v11 stays the
-model in `vision-service/deepstream/archipelago.onnx`.
+v12 is the committed archipelago model: its files are the ones at
+`vision-service/deepstream/archipelago.onnx` and
+`vision-service/models/archipelago.pt`. It is v11's recipe trained on twice as
+many COCO pictures with people (16,000 instead of 8,000), and it replaces
+[v11](../v11/README.md), which stays available.
 
 - **Better than v11** at finding people (recall and precision both up), small
   people, boats, and small, distant boats.
@@ -10,22 +12,32 @@ model in `vision-service/deepstream/archipelago.onnx`.
   false buoy detections) and on LaRS swimmers (0.326 against 0.345 at 768;
   0.280 against 0.286 at 640).
 
-It is the same size as v11 (YOLO11s), so it costs the same GPU: about three
-times `coco` per frame. Like v11, it is not selected by default: `detector.model`
-stays `coco` until you set `VISION_DETECTOR_MODEL=archipelago`.
+**It is a YOLO11s, about three times the GPU work of `coco` per frame.** On a
+slower board such as the boat's Xavier NX, run it at 640 with
+`archipelago_640.onnx` and the steps [below](#on-the-boat-xavier-nx-at-640).
+Check it keeps up, and confirm it on the water with the
+[onboard verification](../../../docs/onboard-verification.md) runbook. It is
+not selected by default: `detector.model` stays `coco` until you set
+`VISION_DETECTOR_MODEL=archipelago`.
 
 | File | Where | sha256 |
 |---|---|---|
+| `archipelago.onnx` (input 768) | `vision-service/deepstream/` | `6cd26f4e635736379f009d387353a95c19bda0ec1b4d46a23963e7f06d93f068` |
 | `archipelago_640.onnx` (input 640) | here | `7634cf94f7180d2eed75bc6c3e63371682fa78aafe570e3d9b98bd07d7fd8444` |
-| `archipelago.pt` | here | `b39888be79d4252c84a40d728b4b6f18b8ed77977d6a3a15896448bc93cdeddb` |
+| `archipelago.pt` | here and `vision-service/models/` | `b39888be79d4252c84a40d728b4b6f18b8ed77977d6a3a15896448bc93cdeddb` |
 
-The ONNX passed the export's numeric check against the stock ONNX. For a 768
-ONNX, export it from `archipelago.pt`:
+Both ONNX files come from the same weights, through the same export
+(`export --imgsz 768` or `640`). Each passed the export's numeric check against
+the stock ONNX. The 768 file ran on an Orin Nano Super (JetPack 6, DeepStream)
+at 6 events/s per camera, the same rate as `coco`. To export the weights again:
 
 ```bash
 python3 training/train_archipelago.py export --weights training/archipelago_models/v12/archipelago.pt \
     --imgsz 768 --out /tmp/v12/archipelago.onnx --pt-out /tmp/v12/archipelago.pt
 ```
+
+A new export can differ from the committed file byte for byte (and so in its
+sha256) while giving the same outputs.
 
 ## How it was trained
 
@@ -34,12 +46,44 @@ frozen), on the default recipe with 16,000 COCO pictures with people:
 
 ```bash
 python3 training/train_archipelago.py all --abo ~/Downloads/ABOships-PLUS.zip --device 0 \
-    --abo-split published --reselect --person-images 16000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
+    --abo-split published --batch -1 \
+    --reselect --person-images 16000 --optimizer SGD --lr0 0.002 --model yolo11s.pt
 ```
 
-The ABOships teacher was v1's, trained with the defaults. The run used
-AutoBatch on a 6 GB RTX 2060 (batch 10) and early stopping. It stopped at epoch
-125; the best epoch was 85. Sixteen GPU faults were resumed from `last.pt`.
+That one command runs every step with the code in
+[`training/train_archipelago.py`](../../train_archipelago.py); the data comes
+from the original sources (COCO 2017 from cocodataset.org, ABOships-PLUS from
+Zenodo; see [What you need](../../../docs/training-archipelago.md#what-you-need)).
+Its run is the same as v12's, with one difference: `all` trains a new
+ABOships teacher, where v12 reused v1's. v1's teacher was trained with the
+same defaults that `all` uses. v12's run in steps was:
+
+```bash
+T=training/train_archipelago.py
+python3 $T fetch-coco --reselect --person-images 16000
+python3 $T prepare --data WORK/dataset_p16000 --abo ~/Downloads/ABOships-PLUS.zip --abo-split published
+python3 $T harmonize --device 0 --data WORK/dataset_p16000 --abo-teacher WORK/runs/teacher/weights/best.pt
+python3 $T train --device 0 --batch -1 --data WORK/dataset_p16000 --name archipelago_v12 \
+    --model yolo11s.pt --optimizer SGD --lr0 0.002
+python3 $T export --data WORK/dataset_p16000 --weights WORK/runs/archipelago_v12/weights/best.pt \
+    --out WORK/export_v12/archipelago.onnx --pt-out WORK/export_v12/archipelago.pt
+python3 $T export --weights WORK/export_v12/archipelago.pt --imgsz 640 \
+    --out WORK/export_v12_640/archipelago.onnx --pt-out WORK/export_v12_640/archipelago.pt
+```
+
+The first export is the committed 768 `archipelago.onnx`; the second is
+`archipelago_640.onnx` here.
+
+`WORK` is the work folder (`training/_archipelago/` by default), and
+`runs/teacher` is the teacher trained for v1 (the `teacher` step with
+`--epochs 60 --batch -1`, the other settings default).
+
+The run used AutoBatch on a 6 GB RTX 2060 (batch 10), 150 epochs at most with
+early stopping (patience 40), seed 0, and imgsz 768. It stopped at epoch 125;
+the best epoch was 85. Sixteen GPU faults were resumed from `last.pt`
+(`YOLO("WORK/runs/archipelago_v12/weights/last.pt").train(resume=True)`), and
+training took about a day. A GPU run is not bit-for-bit repeatable, so a
+rerun gives a model within about 0.01 of these scores, not the same file.
 
 ## Evaluation (test split, 1,555 images, imgsz 768, conf 0.35)
 
@@ -107,35 +151,130 @@ class 7 was mapped to `person` by hand.
 - **v11** is a little better on buoys and on LaRS swimmers. The swimmer gap is
   about 7 of 371 swimmers at 768 and 2 at 640.
 
-Neither is better everywhere. Try one on the water and compare it with the
-other using the [onboard verification](../../../docs/onboard-verification.md)
-runbook.
+Neither is better everywhere. v12 is the committed model because people
+(man-overboard) and boats (collision) matter most. To try v11 instead, use
+[its files](../v11/README.md) with the steps below, and compare the two with
+the [onboard verification](../../../docs/onboard-verification.md) runbook.
+
+## Tested on days it never saw
+
+The published ABOships-PLUS split puts neighbouring frames of one video in
+both train and test, so the ABOships rows above are somewhat optimistic. To
+measure that, v13 trained v12's recipe on a split by recording day
+(`--abo-split day`), so no test frame had a near-copy in its training. On that
+day split's 1,571 test pictures (1,260 ABOships, 311 COCO) at 768:
+
+| Row | v12 | v13 (day split) |
+|---|---|---|
+| coco/person recall | 0.766 | 0.768 |
+| coco/person AP50 | 0.841 | 0.837 |
+| coco/vessel AP50 | 0.534 | 0.536 |
+| abo/vessel recall, on the 394 ABOships frames v12 never trained on | 0.772 | 0.756 |
+| abo/vessel AP50, same frames | 0.765 | 0.742 |
+| abo/buoy AP50, same frames | 0.741 | 0.767 |
+| LaRS swimmers recall | 0.326 | 0.329 |
+| LaRS vessels recall | 0.345 | 0.336 |
+
+v13 is level with v12 on COCO and LaRS, and about 0.02 behind on ABOships
+vessels, where v12 still had other frames of the same days in its training.
+So on days neither has seen, expect about 0.75 vessel recall: close to v12's
+scores above. v13 was not adopted, and its files are not committed.
 
 ## On the boat (Xavier NX, at 640)
 
-Follow [v11's steps](../v11/README.md#on-the-boat-xavier-nx-at-640), with this
-folder's `archipelago_640.onnx` and its checksum above, including the Signal K
-plugin upgrade before and the vessel check after. The model's name in the
-container stays `archipelago.onnx`, so step 2 is:
+The published images never contain the archipelago model: it is copied into the
+deepstream volume by hand, as below. The steps are written for the Xavier NX
+(JetPack 5); on an Orin (JetPack 6, e.g. an Orin Nano Super) use
+`docker-compose.deepstream.yml` instead of `docker-compose.deepstream-xavier.yml`.
+
+**First upgrade the Signal K plugin** to 0.2.0 or newer (the release of the
+container or newer). The model reports vessels as `boat`, `sailboat` and
+`ship`; a plugin older than 0.2.0
+with its default object types (person, vessel, buoy) drops them all before
+collision and dark-target alerting, while the video overlay still shows them.
+See [Use it](../../../docs/training-archipelago.md#use-it).
+
+Copy `archipelago_640.onnx` to the folder on the boat that holds
+`docker-compose.deepstream-xavier.yml` and `.env`. Then run:
 
 ```bash
+C="docker compose -f docker-compose.deepstream-xavier.yml"
+sha256sum archipelago_640.onnx   # must match the table above
+
+# 1. Run inference at 640. detector.imgsz has no env override, so mount a config folder.
+$C cp vision-service:/opt/vision-service/config ./config
+sed -i 's/^  imgsz: 768$/  imgsz: 640/' config/deepstream.yaml
+grep -n '^  imgsz:' config/deepstream.yaml     # expect: imgsz: 640
+#    In docker-compose.deepstream-xavier.yml, uncomment:
+#      - ./config:/opt/vision-service/config:ro
+
+# 2. Stop the service (never change an ONNX while it runs), then put the model in
+#    the deepstream volume as archipelago.onnx. Remove only the old archipelago
+#    engines: they are named archipelago.onnx_b2_gpu0_fp16.engine.
 $C stop vision-service
 $C run --rm --no-deps --entrypoint sh vision-service -c \
   'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
 $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
+
+# 3. Select it and start it again.
+grep -q '^VISION_DETECTOR_MODEL=' .env \
+  && sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env \
+  || echo 'VISION_DETECTOR_MODEL=archipelago' >> .env
+$C up -d
+$C logs -f vision-service       # the first start builds the TensorRT engine (minutes)
 ```
 
-To switch between v11 and v12 later, repeat step 2 with the other file and run
-`$C up -d`. Removing the old engine makes the container build a
-new one for the copied model (this takes minutes). Checking it keeps up and
-rolling back are as for v11.
+Once it runs, put a boat in view and find that boat in the plugin's target
+list (the Vision-AI webapp, or `GET /plugins/signalk-vision-ai/targets`). A
+working overlay does not show that vessel alerts work, and neither does
+`vision.<camera>.targetCount`: it counts every target, a buoy too.
+
+### Check it keeps up
+
+The config's `server.target_fps` is 12 per camera, with two cameras in one
+batch. Each batch therefore has about 83 ms.
+
+- **Status:** `curl -s localhost:7000/health` should show `"status": "ok"`,
+  `"model": "archipelago"` and `pipeline_restarts: 0`.
+- **Events per second:** the container emits one event per processed frame
+  per camera. Count them over the last few seconds (`inference.latency_ms` is
+  no guide here: on DeepStream it is not the inference cost):
+
+  ```bash
+  curl -s 'localhost:7000/events/recent?n=200' | python3 -c "import json,sys,time; from datetime import datetime as d; e=json.load(sys.stdin); now=time.time(); t=lambda x: d.fromisoformat(x['timestamp'].replace('Z','+00:00')).timestamp(); print({c: round(sum(1 for x in e if x['camera']==c and t(x)>now-5)/5,1) or 'STALE' for c in {x['camera'] for x in e}})"
+  ```
+
+  It counts only the last 5 s of wall-clock time, so a camera that has stopped
+  shows `STALE` rather than its old rate. Each camera should come close to `server.target_fps` (12 here; 6–12/s
+  depending on the setting). Clearly fewer means it is not keeping up.
+- **GPU load:** `tegrastats` shows GPU load as `GR3D_FREQ`. Pinned at ~99% means
+  it is not keeping up.
+- **The picture:** on the MJPEG view (`/stream/forward.mjpg`), the overlay
+  should move smoothly, not jerk.
+
+If it falls short, roll back. v10 (YOLO11n) is the fallback: it costs the same
+GPU as `coco`. Its ONNX is in git history at commit `9812f57`
+([v10's README](../v10/README.md)).
+
+### Roll back
+
+1. Remove `VISION_DETECTOR_MODEL=archipelago` from `.env`. That goes back to
+   coco.
+2. Re-comment the `./config` mount line, or set `imgsz` back to 768.
+3. Run `$C up -d`.
+
+The coco model's 768 engine is still in the volume.
+
+**After an image update:** the container refreshes the volume from the new
+image and removes the old engines. The image contains no `archipelago.onnx`, so
+your copy stays; the first start builds its engine again (minutes).
 
 ## Files here
 
 | File | What it is |
 |---|---|
-| `archipelago_640.onnx` | The DeepStream ONNX at 640, for the Xavier NX |
-| `archipelago.pt` | The weights, for the torch/TensorRT backend or another export |
+| `archipelago_640.onnx` | The DeepStream ONNX at 640, for the Xavier NX (the 768 one is `vision-service/deepstream/archipelago.onnx`) |
+| `archipelago.pt` | The weights, for the torch/TensorRT backend or another export (the same file as `vision-service/models/archipelago.pt`) |
 | `evaluation_test.json` | The full report at 768 for coco, v1 and v12 |
 | `evaluation_test_640.json` | The report at 640, with v1, forward-watch and forward-watch 0.2.8 |
 | `harmonize_report.json` | What the teachers added and painted out |
