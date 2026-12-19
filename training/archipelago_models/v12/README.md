@@ -55,8 +55,8 @@ That one command runs every step with the code in
 from the original sources (COCO 2017 from cocodataset.org, ABOships-PLUS from
 Zenodo; see [What you need](../../../docs/training-archipelago.md#what-you-need)).
 Its run is the same as v12's, with one difference: `all` trains a new
-ABOships teacher, where v12 reused v1's. v1's teacher was trained with the
-same defaults that `all` uses. v12's run in steps was:
+ABOships teacher, where v12 reused v1's. In steps, with the teacher step that
+v12 skipped:
 
 ```bash
 T=training/train_archipelago.py
@@ -64,6 +64,7 @@ WORK=training/_archipelago   # the default work folder; every step must use the 
 python3 $T fetch-coco --work "$WORK" --reselect --person-images 16000
 python3 $T prepare --work "$WORK" --data "$WORK/dataset_p16000" \
     --abo ~/Downloads/ABOships-PLUS.zip --abo-split published
+python3 $T teacher --work "$WORK" --device 0 --batch -1 --data "$WORK/dataset_p16000"
 python3 $T harmonize --work "$WORK" --device 0 --data "$WORK/dataset_p16000" \
     --abo-teacher "$WORK/runs/teacher/weights/best.pt"
 python3 $T train --work "$WORK" --device 0 --batch -1 --data "$WORK/dataset_p16000" \
@@ -79,9 +80,15 @@ The first export is the committed 768 `archipelago.onnx`; the second is
 `archipelago_640.onnx` here.
 
 To use another work folder, change `WORK`: each step reads and writes only
-under its `--work`, so all of them need the same value. `$WORK/runs/teacher`
-is the teacher trained for v1 (`teacher --work "$WORK" --epochs 60 --batch -1`,
-the other settings default).
+under its `--work`, so all of them need the same value. The `teacher` step
+must come after `prepare` and before `harmonize`: it trains on the ABOships
+train and val frames with their own labels and writes the
+`$WORK/runs/teacher/weights/best.pt` that `harmonize` reads. v12 skipped it and
+used the teacher trained for v1, which was made by the same command (60
+epochs, AutoBatch, the other settings default) on v1's `$WORK/dataset`. That
+dataset has the same ABOships train and val frames and labels as
+`dataset_p16000`, so the step trains on the same data. Like any GPU run, it
+gives a similar teacher, not the same file.
 
 The run used AutoBatch on a 6 GB RTX 2060 (batch 10), 150 epochs at most with
 early stopping (patience 40), seed 0, and imgsz 768. It stopped at epoch 125;

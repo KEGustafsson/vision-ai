@@ -148,8 +148,8 @@ python3 training/train_archipelago.py evaluate --device 0 \
     --model archipelago=training/_archipelago/runs/archipelago/weights/best.pt
 ```
 
-`teacher --epochs 60` is what `all` uses (`--teacher-epochs`); on its own,
-`teacher` defaults to the model's 150. The `export` line writes into
+`teacher --epochs 60` is what `all` uses (`--teacher-epochs`), and also
+`teacher`'s own default. The `export` line writes into
 `vision-service/` and so replaces the committed v12 files in your checkout
 (git shows them as changed); stop a service running from that checkout first
 (see [Use it](#use-it)), or leave `--out`/`--pt-out` off to keep the export in
