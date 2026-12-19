@@ -11,6 +11,7 @@ import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
+import yaml
 from ghcr_cleanup import ARCHES, UNTAGGED_GRACE, VARIANTS, Refuse, is_release_tag, plan
 
 NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
@@ -191,3 +192,78 @@ def test_refuses_when_a_kept_manifest_cannot_be_read():
 
     with pytest.raises(Refuse):
         plan(_package(), {"0.2.0"}, broken, NOW)
+
+
+# ── Serialization: a cleanup never overlaps a release's publication ──────────
+# The cleanup deletes from a snapshot of the package. A release that pushed, or
+# reused an older untagged manifest, after that snapshot could lose an image it
+# needs. The tag and grace rules above narrow that window; what closes it is
+# that no image is ever pushed while a cleanup runs. These pin that down.
+
+WORKFLOWS = pathlib.Path(__file__).resolve().parents[1] / "workflows"
+PUSHES = ("docker/build-push-action", "docker push", "--push", "imagetools")
+
+
+def _workflows():
+    return {p.name: yaml.safe_load(p.read_text()) for p in sorted(WORKFLOWS.glob("*.y*ml"))}
+
+
+def _jobs_using(wfs, called):
+    return sorted(
+        name
+        for name, wf in wfs.items()
+        for job in (wf.get("jobs") or {}).values()
+        if str(job.get("uses", "")).endswith("/" + called)
+    )
+
+
+def test_only_a_release_pushes_images_and_only_inside_the_publish_group():
+    wfs = _workflows()
+    for name in wfs:
+        if name != "docker-images.yml":
+            text = (WORKFLOWS / name).read_text()
+            assert not [p for p in PUSHES if p in text], f"{name} pushes images itself"
+    pushers = sorted(
+        name
+        for name, wf in wfs.items()
+        for job in (wf.get("jobs") or {}).values()
+        if str(job.get("uses", "")).endswith("/docker-images.yml")
+        and (job.get("with") or {}).get("push") is not False
+    )
+    assert pushers == ["release.yml"]
+    assert wfs["release.yml"]["concurrency"] == {
+        "group": "ghcr-publish",
+        "cancel-in-progress": False,
+    }
+
+
+def _cleanup_group(event: str) -> str:
+    """The concurrency group ghcr-cleanup.yml takes for a run of ``event``.
+
+    Evaluates the one expression form it uses, ``event_name == X && A || B``.
+    In a called workflow github.event_name is the caller's event.
+    """
+    group = _workflows()["ghcr-cleanup.yml"]["concurrency"]["group"]
+    m = re.fullmatch(r"\$\{\{ github\.event_name == '(\w+)' && '([\w-]+)' \|\| (.+) \}\}", group)
+    assert m, f"unexpected concurrency expression: {group}"
+    return m[2] if event == m[1] else m[3]
+
+
+def test_a_manual_cleanup_waits_for_any_release_and_never_runs_beside_one():
+    wf = _workflows()["ghcr-cleanup.yml"]
+    triggers = wf.get("on", wf.get(True))  # PyYAML reads a bare `on` as True
+    assert set(triggers) == {"workflow_call", "workflow_dispatch"}
+    assert wf["concurrency"]["cancel-in-progress"] is False
+    assert _cleanup_group("workflow_dispatch") == "ghcr-publish"
+
+
+def test_a_release_runs_its_cleanup_inside_its_own_group_without_deadlock():
+    wfs = _workflows()
+    # Only release.yml calls the cleanup, so a called run is always inside the
+    # group its caller holds; taking that group again would wait on itself.
+    assert _jobs_using(wfs, "ghcr-cleanup.yml") == ["release.yml"]
+    called = _cleanup_group("push")
+    assert "ghcr-publish" not in called and "github.run_id" in called
+    # And the script runs nowhere else.
+    users = [n for n in wfs if "ghcr_cleanup.py" in (WORKFLOWS / n).read_text()]
+    assert users == ["ghcr-cleanup.yml"]
