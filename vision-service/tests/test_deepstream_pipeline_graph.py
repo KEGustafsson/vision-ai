@@ -688,7 +688,8 @@ def test_a_supervisor_stuck_for_good_exits_the_process(monkeypatch):
         watch.start()
         watch.join(timeout=5)
         assert not watch.is_alive()
-        assert exits == [ds._WEDGED_EXIT_CODE]
+        # The logged exit, then the direct one (a real first exit never returns).
+        assert exits and set(exits) == {ds._WEDGED_EXIT_CODE}
     finally:
         p._stopping.set()
         stuck.set()
@@ -711,6 +712,49 @@ def test_the_hang_exit_does_not_wait_on_a_stuck_log(monkeypatch):
         assert time.monotonic() - t0 < 2.0
     finally:
         blocked.set()
+
+
+def test_the_hang_exit_happens_even_if_its_log_call_raises(monkeypatch):
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.01)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+
+    def broken(*a):
+        raise OSError("stderr is closed")
+
+    p._exit_process = broken
+    _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())
+    p._hang_watch()
+    assert exits == [ds._WEDGED_EXIT_CODE]
+
+
+def test_a_bring_up_ending_is_never_read_as_a_hang(monkeypatch):
+    # The flag is read before the times and cleared only after the step that
+    # ends the bring-up, so a long bring-up that finishes while the watch is
+    # checking never pairs its start time with the short limit.
+    p = _pipeline()
+    start = time.monotonic() - ds._HANG_EXIT_S - 10
+    _idle(p, ds._HANG_EXIT_S + 10, time.monotonic())
+    p._bringing_up = True
+    p._progress_at = start
+    order: list = []
+
+    def bring_up(Gst, GLib):
+        order.append("bring-up")
+
+    p._bring_up = bring_up
+    real_beat = p._beat
+
+    def beat():
+        real_beat()
+        order.append(("beat", p._bringing_up))
+
+    p._beat = beat
+    p._watched_bring_up(SimpleNamespace(), SimpleNamespace())
+    # The closing step happened while the flag was still set.
+    assert order[-1] == ("beat", True) and p._bringing_up is False
+    assert p._hang_reason(time.monotonic()) is None
 
 
 def test_the_supervisor_steps_count_as_progress(monkeypatch):

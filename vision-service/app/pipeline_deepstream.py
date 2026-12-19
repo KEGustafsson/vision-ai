@@ -834,8 +834,10 @@ class DeepStreamPipeline:
         try:
             self._bring_up(Gst, GLib)
         finally:
-            self._bringing_up = False
+            # Step first, flag second: _hang_reason reads the flag before the
+            # times, so a cleared flag always comes with a current step.
             self._beat()
+            self._bringing_up = False
 
     def _hang_reason(self, now: float) -> Optional[str]:
         """Why the process should exit as hung, or None.
@@ -846,12 +848,16 @@ class DeepStreamPipeline:
         """
         if self._stopping.is_set() or not self.enabled:
             return None
+        # The flag before the times (see _watched_bring_up): read the other way
+        # round, a bring-up ending in between would pair its start time with
+        # the short limit.
+        bringing_up = self._bringing_up
         last = max([self._progress_at] + [p.last_frame_at for p in self.workers.values()])
-        limit = _BRING_UP_HANG_EXIT_S if self._bringing_up else _HANG_EXIT_S
+        limit = _BRING_UP_HANG_EXIT_S if bringing_up else _HANG_EXIT_S
         idle = now - last
         if idle <= limit:
             return None
-        during = " during bring-up" if self._bringing_up else ""
+        during = " during bring-up" if bringing_up else ""
         return (f"no frame and no pipeline step for {idle:.0f}s{during} "
                 f"(limit {limit:.0f}s; last error: {self._last_error})")
 
@@ -862,7 +868,8 @@ class DeepStreamPipeline:
             if reason is None:
                 continue
             # Log on a helper thread: if the logging lock is part of the hang,
-            # exit anyway once the log line has had its chance.
+            # exit anyway once the log line has had its chance. The direct exit
+            # also covers a helper that raised before reaching its own.
             exiting = threading.Thread(
                 target=self._exit_process,
                 args=(_WEDGED_EXIT_CODE,
@@ -872,8 +879,7 @@ class DeepStreamPipeline:
                 daemon=True, name="ds-hang-exit")
             exiting.start()
             exiting.join(timeout=_HANG_LOG_TIMEOUT_S)
-            if exiting.is_alive():
-                self._exit(_WEDGED_EXIT_CODE)
+            self._exit(_WEDGED_EXIT_CODE)
             return
 
     def restart_info(self) -> Dict[str, object]:
