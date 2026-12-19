@@ -446,6 +446,8 @@ class DeepStreamPipeline:
         self._progress_at = time.monotonic()
         self._bringing_up = False
         self._hang_thread: Optional[threading.Thread] = None
+        # The watch's one log helper (see _hang_log_off_thread).
+        self._hang_log: Optional[threading.Thread] = None
         # Process exit for a wedged teardown; a seam so tests can observe it.
         self._exit = os._exit
         self._restart_count = 0
@@ -865,6 +867,20 @@ class DeepStreamPipeline:
         return (f"no frame and no pipeline step for {idle:.0f}s{during} "
                 f"(limit {limit:.0f}s; last error: {self._last_error})")
 
+    def _hang_log_off_thread(self, log, *args) -> Optional[threading.Thread]:
+        """Run one of the hang watch's log calls on a helper thread.
+
+        One helper at a time: while an earlier one is still inside its log call,
+        logging is stuck, so the call is skipped rather than leaving another
+        blocked thread behind each time. Returns the helper, or None if skipped.
+        """
+        if self._hang_log is not None and self._hang_log.is_alive():
+            return None
+        self._hang_log = threading.Thread(
+            target=log, args=args, daemon=True, name="ds-hang-log")
+        self._hang_log.start()
+        return self._hang_log
+
     def _hang_watch(self) -> None:
         """Exit the process when the pipeline is hung (see _HANG_EXIT_S)."""
         while not self._stopping.wait(timeout=_HANG_CHECK_S):
@@ -873,23 +889,20 @@ class DeepStreamPipeline:
                 continue
             # Log on a helper thread: if the logging lock is part of the hang,
             # the exit must not wait on it for longer than the bounded join.
-            logged = threading.Thread(
-                target=self._log_flushed,
-                args=("DeepStream pipeline hung: %s. Nothing in this process is "
-                      "recovering it, so exiting so the container restarts with a "
-                      "fresh process.", reason),
-                daemon=True, name="ds-hang-log")
-            logged.start()
-            logged.join(timeout=_HANG_LOG_TIMEOUT_S)
+            logged = self._hang_log_off_thread(
+                self._log_flushed,
+                "DeepStream pipeline hung: %s. Nothing in this process is "
+                "recovering it, so exiting so the container restarts with a "
+                "fresh process.", reason)
+            if logged is not None:
+                logged.join(timeout=_HANG_LOG_TIMEOUT_S)
             # Check again before committing: a stop, a /control off or a frame
             # during the wait cancels the exit, and the watch carries on. That
             # note is logged off this thread as well: a log call that blocks
             # here would end the watch, and with it any later hang's exit.
             if self._hang_reason(time.monotonic()) is None:
-                threading.Thread(
-                    target=self._log.warning,
-                    args=("DeepStream hang cleared before the exit; not exiting.",),
-                    daemon=True, name="ds-hang-log").start()
+                self._hang_log_off_thread(
+                    self._log.warning, "DeepStream hang cleared before the exit; not exiting.")
                 continue
             self._exit(_WEDGED_EXIT_CODE)
             return

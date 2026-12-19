@@ -771,8 +771,13 @@ def test_a_stuck_log_after_a_cleared_hang_does_not_end_the_watch(monkeypatch):
     exits: list = []
     p._exit = exits.append
     blocked = threading.Event()
-    p._log = SimpleNamespace(warning=lambda *a: blocked.wait(10),
-                             critical=lambda *a: None)
+    noted = threading.Event()
+
+    def warning(*a):
+        noted.set()
+        blocked.wait(10)
+
+    p._log = SimpleNamespace(warning=warning, critical=lambda *a: None)
     first = []
 
     def log(*a):
@@ -784,10 +789,9 @@ def test_a_stuck_log_after_a_cleared_hang_does_not_end_the_watch(monkeypatch):
     watch = threading.Thread(target=p._hang_watch, daemon=True)
     watch.start()
     try:
-        deadline = time.monotonic() + 2
-        while not first and time.monotonic() < deadline:
-            time.sleep(0.01)
-        time.sleep(0.1)
+        # Hang again only once the note is stuck, or the test could pass
+        # without the watch ever reaching it.
+        assert noted.wait(2)
         assert exits == []
         _idle(p, ds._HANG_EXIT_S + 1, time.monotonic())  # hung again
         watch.join(timeout=2)
@@ -795,6 +799,39 @@ def test_a_stuck_log_after_a_cleared_hang_does_not_end_the_watch(monkeypatch):
     finally:
         blocked.set()
         p._stopping.set()
+
+
+def test_a_stuck_log_leaves_one_helper_however_often_a_hang_clears(monkeypatch):
+    # A blocked log call must not leave one more blocked thread per hang.
+    monkeypatch.setattr(ds, "_HANG_CHECK_S", 0.001)
+    monkeypatch.setattr(ds, "_HANG_LOG_TIMEOUT_S", 0.001)
+    p = _pipeline()
+    exits: list = []
+    p._exit = exits.append
+    blocked = threading.Event()
+    calls = []
+
+    def stuck(*a):
+        calls.append(a)
+        blocked.wait(10)
+
+    p._log_flushed = stuck
+    p._log = SimpleNamespace(warning=stuck, critical=lambda *a: None)
+    checks = []
+
+    def reason(now):  # hung, then cleared by the recheck, twenty times over
+        checks.append(now)
+        if len(checks) >= 40:
+            p._stopping.set()
+        return "hung" if len(checks) % 2 else None
+
+    p._hang_reason = reason
+    try:
+        p._hang_watch()
+        assert exits == [] and len(checks) == 40
+        assert len(calls) == 1
+    finally:
+        blocked.set()
 
 
 def test_a_bring_up_ending_is_never_read_as_a_hang(monkeypatch):
