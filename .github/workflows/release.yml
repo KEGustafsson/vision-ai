@@ -7,7 +7,7 @@ name: Release
 #      ghcr.io/<owner>/vision-ai:X.Y.Z-<variant> (and the bare <variant> tag);
 #   3. a GitHub Release is created with the notes from signalk-plugin/CHANGELOG.md,
 #      the deploy/ compose files pinned to X.Y.Z, and the plugin's npm tarball;
-#   4. every image that is not a published release's is deleted from GHCR
+#   4. every image that is not a release's is deleted from GHCR
 #      (ghcr-cleanup.yml), so only release images remain.
 #
 # The plugin's setup guide downloads its compose file from the release whose

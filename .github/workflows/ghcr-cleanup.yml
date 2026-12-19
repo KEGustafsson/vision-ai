@@ -1,16 +1,19 @@
 name: GHCR cleanup
 
 # Only release images stay in ghcr.io/<owner>/vision-ai. Every package version
-# that does not belong to a published GitHub Release is deleted: images of a
-# withdrawn release, bare variant tags left pointing at one, untagged
-# leftovers, and any other tag. A release's multi-arch tags, their per-arch
-# images and build attestations are kept. See .github/scripts/ghcr_cleanup.py,
-# which refuses to delete anything when it finds no release image or cannot
-# read a manifest it has to keep.
+# that does not belong to a release version (a published GitHub Release or a
+# v* git tag) is deleted: images of a withdrawn release, bare variant tags left
+# pointing at one, untagged leftovers, and any other tag. A release's
+# multi-arch tags, their per-arch images and build attestations are kept, and
+# so are the images of a release still publishing: its git tag exists before
+# its first image is pushed. See .github/scripts/ghcr_cleanup.py, which refuses
+# to delete anything when it finds no release image or cannot read a manifest
+# it has to keep.
 #
 # release.yml calls this once the GitHub Release exists. Run it by hand from
-# the Actions tab after withdrawing a release; a manual run defaults to a dry
-# run that only lists what it would delete.
+# the Actions tab after withdrawing a release (delete its GitHub Release and
+# its git tag); a manual run defaults to a dry run that only lists what it
+# would delete.
 #
 # Deleting needs admin access to the package. GITHUB_TOKEN has it when the
 # package's settings give this repository the Admin role ("Manage Actions

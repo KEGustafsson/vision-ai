@@ -5,14 +5,23 @@ Run: python -m pytest .github/scripts
 
 from __future__ import annotations
 
+import json
+import pathlib
+import re
+from datetime import datetime, timedelta, timezone
+
 import pytest
-from ghcr_cleanup import Refuse, is_release_tag, plan
+from ghcr_cleanup import ARCHES, UNTAGGED_GRACE, VARIANTS, Refuse, is_release_tag, plan
+
+NOW = datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc)
+OLD = (NOW - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _v(digest: str, *tags: str) -> dict:
+def _v(digest: str, *tags: str, created: str = OLD) -> dict:
     return {
         "id": hash(digest) & 0xFFFF,
         "name": digest,
+        "created_at": created,
         "metadata": {"container": {"tags": list(tags)}},
     }
 
@@ -56,7 +65,7 @@ def _names(versions):
 
 
 def test_keeps_a_release_and_everything_it_references():
-    keep, drop = plan(_package(), {"0.2.0"}, children)
+    keep, drop = plan(_package(), {"0.2.0"}, children, NOW)
     assert _names(keep) == [
         "sha256:att-arm",
         "sha256:img-arm",
@@ -67,18 +76,18 @@ def test_keeps_a_release_and_everything_it_references():
 
 
 def test_deletes_a_withdrawn_release_and_its_untagged_parts():
-    _, drop = plan(_package(), {"0.2.0"}, children)
+    _, drop = plan(_package(), {"0.2.0"}, children, NOW)
     assert {"sha256:old-ds", "sha256:old-img", "sha256:old-att"} <= set(_names(drop))
 
 
 def test_keeps_every_published_release():
-    keep, _ = plan(_package(), {"0.2.0", "0.1.9"}, children)
+    keep, _ = plan(_package(), {"0.2.0", "0.1.9"}, children, NOW)
     assert {"sha256:old-ds", "sha256:old-img", "sha256:old-att"} <= set(_names(keep))
 
 
 def test_a_bare_variant_tag_on_a_withdrawn_release_goes():
     pkg = [_v("sha256:rel", "0.2.0-cpu"), _v("sha256:stale", "cpu")]
-    keep, drop = plan(pkg, {"0.2.0"}, children)
+    keep, drop = plan(pkg, {"0.2.0"}, children, NOW)
     assert _names(keep) == ["sha256:rel"] and _names(drop) == ["sha256:stale"]
 
 
@@ -92,6 +101,9 @@ def test_a_bare_variant_tag_on_a_withdrawn_release_goes():
         ("10.2.0-cpu", False),
         ("edge-cpu", False),
         ("buildcache-cpu-amd64", False),
+        ("0.2.0-rc.1-cpu", False),  # a pre-release of it, not one of its tags
+        ("0.2.0-cpu-riscv64", False),
+        ("0.2.0-nightly", False),
     ],
 )
 def test_release_tags(tag, ok):
@@ -103,14 +115,50 @@ def test_a_pre_release_version_with_a_suffix():
     assert not is_release_tag("1.0.0-deepstream", {"1.0.0-rc.1"})
 
 
+def test_a_withdrawn_pre_release_goes_while_its_stable_version_stays():
+    pkg = [
+        _v("sha256:stable", "1.0.0-cpu"),
+        _v("sha256:rc", "1.0.0-rc.1-cpu"),
+        _v("sha256:rc-arm", "1.0.0-rc.1-cpu-arm64"),
+    ]
+    keep, drop = plan(pkg, {"1.0.0"}, children, NOW)
+    assert _names(keep) == ["sha256:stable"]
+    assert _names(drop) == ["sha256:rc", "sha256:rc-arm"]
+
+
+def test_an_untagged_version_of_an_unfinished_push_stays():
+    # A push uploads the per-arch manifests before the index that tags them.
+    young = (NOW - UNTAGGED_GRACE + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    pkg = _package() + [_v("sha256:in-flight", created=young), _v("sha256:no-time", created="")]
+    keep, drop = plan(pkg, {"0.2.0"}, children, NOW)
+    assert {"sha256:in-flight", "sha256:no-time"} <= set(_names(keep))
+    assert "sha256:loose" in _names(drop)
+
+
+def test_a_young_tagged_version_is_still_judged_by_its_tag():
+    young = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+    pkg = [_v("sha256:rel", "0.2.0-cpu"), _v("sha256:other", "pr-12-cpu", created=young)]
+    _, drop = plan(pkg, {"0.2.0"}, children, NOW)
+    assert _names(drop) == ["sha256:other"]
+
+
+def test_the_suffixes_match_the_build_matrix():
+    # A variant missing here would have its images deleted after every release.
+    wf = pathlib.Path(__file__).resolve().parents[1] / "workflows" / "docker-images.yml"
+    rows = [json.loads(m) for m in re.findall(r'\{"variant":[^{}]*\}', wf.read_text())]
+    assert rows, "no build matrix found in docker-images.yml"
+    assert {r["variant"] for r in rows} == set(VARIANTS)
+    assert {r["arch"] for r in rows} == set(ARCHES)
+
+
 def test_refuses_with_no_release():
     with pytest.raises(Refuse):
-        plan(_package(), set(), children)
+        plan(_package(), set(), children, NOW)
 
 
 def test_refuses_when_no_image_carries_a_release_tag():
     with pytest.raises(Refuse):
-        plan(_package(), {"9.9.9"}, children)
+        plan(_package(), {"9.9.9"}, children, NOW)
 
 
 def test_refuses_when_a_kept_manifest_cannot_be_read():
@@ -120,4 +168,4 @@ def test_refuses_when_a_kept_manifest_cannot_be_read():
         return children(digest)
 
     with pytest.raises(Refuse):
-        plan(_package(), {"0.2.0"}, broken)
+        plan(_package(), {"0.2.0"}, broken, NOW)

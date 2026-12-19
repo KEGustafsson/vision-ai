@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """Keep only release images in the GHCR container package; delete the rest.
 
-A package version is kept when one of its tags belongs to a published GitHub
-Release: the tag is the release's version (tag name without the leading "v")
-or starts with "<version>-" (0.2.0-deepstream, 0.2.0-deepstream-arm64, ...).
+A package version is kept when one of its tags belongs to a release version:
+the tag is the version itself, "<version>-<variant>" or
+"<version>-<variant>-<arch>" (0.2.0-deepstream, 0.2.0-deepstream-arm64, ...).
+The release versions are those of every published GitHub Release and of every
+"v*" git tag. A tag is pushed before release.yml pushes any of its images, so a
+release still publishing (no GitHub Release yet) keeps its images too; the
+package's versions are listed before the tags for the same reason.
+
 Everything those images reference is kept too: a multi-arch tag is an index
 whose per-arch images and build attestations are separate, often untagged,
-package versions, and deleting one would break pulling the tag.
+package versions, and deleting one would break pulling the tag. An untagged
+version younger than an hour is kept as well: it may be part of a push whose
+tag has not landed yet.
 
-Every other version is deleted: images of a withdrawn release, a bare variant
-tag left pointing at one, untagged leftovers and any other tag.
+Every other version is deleted: images of a withdrawn release (its GitHub
+Release and its git tag deleted), a bare variant tag left pointing at one,
+untagged leftovers and any other tag.
 
 It refuses to delete anything when it finds no release image at all, or when
 it cannot read a manifest it has to keep: when unsure, keep.
@@ -28,6 +36,7 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Iterable, List, Optional, Set, Tuple
 
 API = "https://api.github.com"
@@ -45,6 +54,14 @@ ACCEPT = ", ".join(
 )
 
 
+# The variants and architectures of docker-images.yml's build matrix (a test
+# keeps these in step with it). A tag with any other suffix is not a release's.
+VARIANTS = ("mock", "cpu", "jetson", "deepstream", "deepstream-xavier")
+ARCHES = ("amd64", "arm64")
+# How long an untagged version may be an unfinished push rather than a leftover.
+UNTAGGED_GRACE = timedelta(hours=1)
+
+
 class Refuse(RuntimeError):
     """A reason to delete nothing at all."""
 
@@ -53,23 +70,38 @@ class Refuse(RuntimeError):
 
 
 def is_release_tag(tag: str, versions: Iterable[str]) -> bool:
-    return any(tag == v or tag.startswith(v + "-") for v in versions)
+    """Whether ``tag`` is one of a release version's own tags.
+
+    Exact, so that 1.0.0 does not claim 1.0.0-rc.1-cpu: the suffix after the
+    version must be a known variant, optionally followed by a known arch.
+    """
+    for v in versions:
+        if tag == v:
+            return True
+        if not tag.startswith(v + "-"):
+            continue
+        rest = tag[len(v) + 1 :]
+        for variant in VARIANTS:
+            if rest == variant or rest in ("%s-%s" % (variant, a) for a in ARCHES):
+                return True
+    return False
 
 
 def plan(
     package_versions: List[dict],
     release_versions: Set[str],
     children: Callable[[str], List[str]],
+    now: Optional[datetime] = None,
 ) -> Tuple[List[dict], List[dict]]:
     """Split the package's versions into (keep, delete).
 
     ``package_versions`` are GitHub API objects (``id``, ``name`` = digest,
-    ``metadata.container.tags``). ``children(digest)`` returns the digests a
-    manifest references (empty for an image manifest); it raises when the
-    manifest cannot be read, which aborts the whole plan.
+    ``created_at``, ``metadata.container.tags``). ``children(digest)`` returns
+    the digests a manifest references (empty for an image manifest); it raises
+    when the manifest cannot be read, which aborts the whole plan.
     """
     if not release_versions:
-        raise Refuse("no published GitHub Release: refusing to delete every image")
+        raise Refuse("no release or release tag: refusing to delete every image")
     roots = [
         v["name"]
         for v in package_versions
@@ -91,6 +123,10 @@ def plan(
             todo.extend(children(digest))
         except Exception as exc:  # noqa: BLE001 - any failure means "unsure"
             raise Refuse("cannot read manifest %s: %s" % (digest, exc)) from exc
+    now = now or datetime.now(timezone.utc)
+    for v in package_versions:
+        if not _tags(v) and _young(v, now):
+            keep.add(v["name"])
     kept = [v for v in package_versions if v["name"] in keep]
     dropped = [v for v in package_versions if v["name"] not in keep]
     return kept, dropped
@@ -98,6 +134,17 @@ def plan(
 
 def _tags(version: dict) -> List[str]:
     return list(((version.get("metadata") or {}).get("container") or {}).get("tags") or [])
+
+
+def _young(version: dict, now: datetime) -> bool:
+    """Created within UNTAGGED_GRACE; an unreadable time counts as young."""
+    try:
+        created = datetime.fromisoformat(version["created_at"].replace("Z", "+00:00"))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return True
+    if created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    return now - created < UNTAGGED_GRACE
 
 
 # ── GitHub and registry access ───────────────────────────────────────────────
@@ -131,12 +178,18 @@ def _paged(url: str, token: str) -> List[dict]:
         page += 1
 
 
+def _version(tag_name: str) -> str:
+    return tag_name[1:] if tag_name.startswith("v") else tag_name
+
+
 def release_versions(repo: str, token: str) -> Set[str]:
+    """Versions of every published GitHub Release and every v* git tag."""
     releases = _paged("%s/repos/%s/releases" % (API, repo), token)
-    return {
-        r["tag_name"][1:] if r["tag_name"].startswith("v") else r["tag_name"]
-        for r in releases
-        if not r.get("draft")
+    # /tags pages; git/matching-refs would be shorter but ignores page and
+    # would never end _paged's loop.
+    tags = _paged("%s/repos/%s/tags" % (API, repo), token)
+    return {_version(r["tag_name"]) for r in releases if not r.get("draft")} | {
+        _version(t["name"]) for t in tags if t["name"].startswith("v")
     }
 
 
@@ -194,9 +247,11 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     try:
         base = package_base(owner, args.package, token)
+        # The versions first, then the releases and tags: an image listed here
+        # was pushed before this point, so its release's tag already exists.
         versions = _paged(base + "/versions", token)
         releases = release_versions(args.repo, token)
-        print("releases: %s" % (", ".join(sorted(releases)) or "none"))
+        print("release versions: %s" % (", ".join(sorted(releases)) or "none"))
         print("package versions: %d" % len(versions))
         kept, dropped = plan(versions, releases, Registry(owner, args.package, token).children)
     except Refuse as exc:
