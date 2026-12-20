@@ -1,7 +1,7 @@
 # archipelago v1 — FAILED the person check, do not deploy
 
-> **Replaced by [v10](../v10/README.md).** The files at those paths are now
-> v10's. v1's weights remain in git history: commit `1668ba5`.
+> **Replaced by [v10](../v10/README.md).** The files at those paths were
+> later replaced by v10, v11 and now v12. v1's weights remain in git history: commit `1668ba5`.
 
 The model first committed at `vision-service/deepstream/archipelago.onnx` and
 `vision-service/models/archipelago.pt`, with this note. It is the first full run

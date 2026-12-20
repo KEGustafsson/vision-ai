@@ -50,8 +50,9 @@ services:
       # container can't tamper with the host source the host runs. The image still
       # bakes a copy, so it also runs standalone without this mount.
       - ./vision-service/app:/opt/vision-service/app:ro
-      # DeepStream assets: pgie configs, labels, the deepstream-yolo ONNX/parser
-      # .so, AND the TensorRT engine. nvinfer writes the built engine into THIS
+      # DeepStream assets: pgie configs, labels, the ONNX models AND their
+      # TensorRT engines (the deepstream-yolo parser .so lives in the image, under
+      # /opt/vision-service/lib, outside this mount). nvinfer writes the built engine into THIS
       # dir (model-engine-file is relative to the pgie config), so mounting it
       # persists the engine across image rebuilds/recreates — avoiding a costly
       # (RAM-tight) TRT rebuild. The default archipelago.onnx is committed, so a
@@ -60,7 +61,8 @@ services:
       # entrypoint. Either way a from-scratch build needs no hand-placed model.
       # For another model the host dir must hold its ONNX (forward-watch /
       # marine-surveillance, or your own archipelago.onnx over the committed one —
-      # see docs/jetson-setup.md and docs/training-archipelago.md).
+      # see docs/jetson-deepstream.md#detection-model-selection and
+      # docs/training-archipelago.md).
       - ./vision-service/deepstream:/opt/vision-service/deepstream
       # TensorRT-backend engines for the jetson (non-deepstream) path; harmless
       # here, kept so switching VISION_MODE doesn't lose the cached engine.

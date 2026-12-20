@@ -177,6 +177,31 @@ already on the machine (`up -d` alone would run that one), for example from a
 withdrawn build that was later published again under the same version. If it
 fails, `up -d` does not run, so the old image is not started in its place.
 
+The downloaded file replaces your edited one, with its mounts commented out
+again. If you had uncommented the `./config` calibration mount (or, on CPU,
+the `volumes:` line and the `./archipelago.pt` mount), uncomment them again
+before `up -d`: otherwise the image's default calibration runs, and bearings
+and ranges are wrong without any error.
+
+On the TensorRT variant (`docker-compose.jetson.yml`), build the engine
+between `pull` and `up -d`: its `models` volume is named per release
+(`vision-ai-models-0.2.0`, …), so a new release starts without one rather
+than with one built for an older TensorRT, and the service loads its detector
+only when it starts:
+
+```bash
+C="docker compose -f docker-compose.jetson.yml"
+$C pull &&
+  $C run --rm vision-service \
+    python3 scripts/export_engine.py --weights models/yolo11n.pt --imgsz 640 &&
+  $C up -d
+```
+
+If it was started without the engine, `/health` lists
+`detector unavailable (init failed)` for every camera: build the engine as
+above, then `$C restart vision-service`. List and remove old volumes with
+`docker volume ls` and `docker volume rm`.
+
 A DeepStream volume holds both models' ONNX files, about 50 MB, and their
 engines once built. Docker fills a new volume from the image, so a disk with
 less room than that fails at `up -d`; free space and run it again.
@@ -194,15 +219,11 @@ refresh is interrupted, the next start runs it again. The image's
 `archipelago.onnx` is copied in only while as much again stays free, so the
 copy never takes the room the selected model's engine and records (or a
 rollback's refresh) still need. Without that room, the rest is still
-refreshed and the COCO model starts; the archipelago model refuses to start
+refreshed, but the archipelago model refuses to start
 (`not installing archipelago.onnx`, then `cannot refresh archipelago.onnx`)
-until a start finds the room and copies it in.
-
-On the TensorRT variant, build the engine again with the `export_engine.py`
-step: its `models` volume is named per release (`vision-ai-models-0.2.0`, …),
-so a new release starts without one rather than with one built for an older
-TensorRT. List and remove old volumes with
-`docker volume ls` and `docker volume rm`.
+until a start finds the room and copies it in. Archipelago is the default, so
+that means **no detection** until then: free space on the disk and restart,
+or set `VISION_DETECTOR_MODEL=coco` in `.env` and run `up -d` meanwhile.
 
 ## Calibrate
 
@@ -216,20 +237,32 @@ docker compose -f docker-compose.deepstream.yml cp vision-service:/opt/vision-se
 # edit config/deepstream.yaml (or cpu.yaml / jetson.yaml)
 ```
 
-Then uncomment the `./config:/opt/vision-service/config:ro` line under
-`volumes:` in the compose file and run `docker compose ... up -d` again.
+Then uncomment the `./config:/opt/vision-service/config:ro` line in the
+compose file (on CPU also the `volumes:` line above it, which is commented
+out there too) and run `docker compose ... up -d` again. An update replaces
+the compose file, so uncomment it again after each one (see [Update](#update)).
 
-That folder selects the model of the release it was copied from. Before going
-back to a release older than 0.2.0 with it mounted, set `model: coco` in it
-(on CPU also `model_pt: yolo11n.pt`, on TensorRT also
-`model_engine: yolo11n.engine`): older images do not carry the archipelago
-weights, so the detector would not start. A non-empty `VISION_DETECTOR_MODEL`,
-`VISION_MODEL_PT` or `VISION_MODEL_ENGINE` in `.env` overrides the folder, so
-set those to `coco`, `yolo11n.pt` and `yolo11n.engine` too, or remove them.
-On TensorRT each release keeps its engines in its own `models` volume, so
-build `yolo11n.engine` for the release you go back to: run the engine export
-command from [Install from a release](#install-from-a-release) with
-`VISION_AI_VERSION` in `.env` already set to that release.
+That folder selects the model of the release it was copied from.
+
+### Go back to a release older than 0.2.0
+
+Use that release's own compose file, not 0.2.0's: download it from the
+release (for example
+`https://github.com/KEGustafsson/vision-ai/releases/download/v0.1.0/docker-compose.deepstream.yml`),
+and set `VISION_AI_VERSION` in `.env` to that release or delete the line. An
+older image run from a 0.2.0 compose file gets the model variables as empty
+values, which older releases reject, and the service does not start.
+
+With a calibration folder mounted, first set `model: coco` in it (on CPU also
+`model_pt: yolo11n.pt`, on TensorRT also `model_engine: yolo11n.engine`).
+Releases older than 0.2.0 do not know `archipelago`, and the whole service
+refuses to start with it selected. Uncomment the folder's mount in the older
+compose file too.
+
+On TensorRT, each release keeps its engines in its own `models` volume, so
+build `yolo11n.engine` for the release you go back to before starting it: run
+the `export_engine.py` command shown in that release's compose file header,
+with that compose file.
 
 ## Build from source instead
 
@@ -322,8 +355,9 @@ builds and pushes every image, and creates a GitHub Release with:
 - the `deploy/` compose files pinned to `X.Y.Z`;
 - the plugin's npm tarball (`signalk-vision-ai-X.Y.Z.tgz`).
 
-Versions below 1.0.0 are marked pre-release, and they don't move the bare
-`<variant>` tags.
+Versions below 1.0.0, and versions with a pre-release suffix such as
+`-rc.1`, are marked pre-release, and they don't move the bare `<variant>`
+tags.
 
 Publishing the plugin to npm, which is what puts it in the Signal K App
 Store, is a separate step: run `npm publish` in `signalk-plugin/`, or add

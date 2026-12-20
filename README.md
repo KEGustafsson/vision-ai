@@ -34,7 +34,8 @@ SignalK, produces:
   vessel that is *seen but not transmitting AIS* is flagged as a collision
   hazard (`notifications.vision.darkTarget.*`).
 - 🆘 **Man-overboard detection** — a person detected in the water raises an
-  `notifications.mob` **emergency** with the estimated drop position.
+  `notifications.mob` **emergency** with the estimated drop position when it is
+  known (otherwise the true bearing).
 - ⚠️ **Collision risk** — per-track CPA/TCPA with graded
   `notifications.navigation.closestApproach.*` alarms, drawn on the chart, and
   **one alarm per boat**: it stands down for boats the Collision Alerts plugin
@@ -154,7 +155,10 @@ steps for your hardware. The same steps, plus updating and calibration, are in
 ## Deployment modes
 
 To build the images on the board from a git checkout instead, use the compose
-files at the repository root. Three run modes, selected by `VISION_MODE`; all emit the same `DetectionEvent`.
+files at the repository root. Four run modes (`mock`, `cpu`, `jetson`,
+`deepstream`), selected by `VISION_MODE`; all emit the same `DetectionEvent`.
+The root compose files cover `mock`, `jetson` and `deepstream`; `cpu` runs
+from its release image ([docs/release.md](docs/release.md)).
 Each has a **self-contained compose file** (a single `-f`, no base needed).
 `deepstream` is the **production backend** (see [Demo](#demo)) and builds and
 runs from a clean clone in one command — no prior image build, no manual model
@@ -310,8 +314,8 @@ for the build, model selection, and tuning.
 ## Tests
 
 ```bash
-cd vision-service && pytest          # geometry, schema, synthetic pipeline
-cd signalk-plugin && npm test        # geo, enrich, AIS fusion, CPA, publisher
+(cd vision-service && pytest)        # geometry, schema, synthetic pipeline
+(cd signalk-plugin && npm test)      # geo, enrich, AIS fusion, CPA, publisher
 ```
 
 ## Safety note

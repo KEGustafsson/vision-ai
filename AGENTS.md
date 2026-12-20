@@ -191,8 +191,9 @@ the container; no pixel/GPU work in the plugin.
   `publisher.ts` / `notifications.ts`.
 - `src/types.ts` mirrors the contract on the TS side; ingest validates against
   the generated JSON schema via `ajv`. Don't hand-edit the schema.
-- Notifications must use the documented `notifications.vision.*` /
-  `notifications.mob` paths and severities (`docs/signalk-paths.md`).
+- Notifications must use the documented `notifications.vision.*`,
+  `notifications.navigation.closestApproach.*` and `notifications.mob` paths
+  and severities (`docs/signalk-paths.md`).
 
 ### Always
 

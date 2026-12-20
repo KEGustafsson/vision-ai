@@ -31,7 +31,7 @@ detector:
   # (offline replay of the real stabilizer over recorded detections). max_coast
   # is frames of persistence at ~12fps (20 ~= 1.7s): higher = fewer flicker gaps
   # (raw aft had 229) but more phantom-box "tail" after a target leaves, which
-  # also feeds CPA. Lower it if stale boxes linger. See memory above.
+  # also feeds CPA. Lower it if stale boxes linger.
   stabilize: true
   stabilize_confirm_frames: 3
   stabilize_max_coast_frames: 20

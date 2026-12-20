@@ -76,6 +76,8 @@ never writes `sameAs` itself: one fusion plugin at a time.
 
 ## Fusion summary — `vision.fusion.*`
 
+Published only while `enableAisFusion` is on.
+
 | Path | Description |
 |------|-------------|
 | `vision.fusion.darkTargetCount` | Visual vessels with no AIS correlation, in range |
@@ -87,6 +89,7 @@ never writes `sameAs` itself: one fusion plugin at a time.
 | Path | Units | Notes |
 |------|-------|-------|
 | `vision.system.activeCamera` | — | Camera prioritised by context control |
+| `vision.system.mode` | — | `underway` / `docking`, the mode hint context control last sent with a camera switch |
 | `vision.system.backend` | — | `tensorrt` / `torch-cpu` / `mock` … |
 | `vision.system.inferenceFps` | Hz | Plain telemetry — no zones (zone metadata would make SignalK auto-raise a notification on it) |
 | `vision.system.horizonY` | px | Current horizon row at the frame centre (IMU-compensated when active) |
@@ -97,7 +100,7 @@ never writes `sameAs` itself: one fusion plugin at a time.
 
 | Path | State | Trigger |
 |------|-------|---------|
-| `notifications.mob` | `emergency` | Person-in-water, persisted, with lat/lon in the message |
+| `notifications.mob` | `emergency` | Person-in-water, persisted, with lat/lon in the message when the position is known (otherwise the true bearing, or `unknown`) |
 | `notifications.vision.darkTarget.<boat>` | `alert` | In-range vessel with no AIS correlation, once per boat; none while the boat is under a collision alarm |
 | `notifications.navigation.closestApproach.<boat>` | `warn` / `alarm` | TCPA/CPA thresholds (alarm = high threat), once per boat — see *Collision alarms* below |
 | `notifications.vision.labelMismatch` | `warn` | Selected labels not producible by the active model |
@@ -115,7 +118,8 @@ two alarms up for one boat.
 
 `<boat>` is `visionai-<camera>-<session>-<stable_id>` for a boat known only to the
 cameras, `visionai_mmsi_<mmsi>` once it is matched to an AIS vessel, or
-`visionai_ctx_<context>` when a fusion link names another sensor's target
+`visionai_ctx_<context>` when a fusion link names another sensor's target, or
+`visionai_key_<key>` for another `vision:` target with no sensor target id
 (punctuation written as its hex code between underscores). The separate forms
 keep any two boats on separate paths. The `visionai` prefix keeps the path
 apart from those Collision Alerts and SK

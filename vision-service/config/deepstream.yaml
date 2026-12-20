@@ -33,8 +33,9 @@ mode: deepstream
 detector:
   backend: deepstream
   # Raw-export engine (see comments above) — NOT the Ultralytics end-to-end engine.
-  # (Cosmetic for the deepstream backend: nvinfer takes its ONNX/engine from the
-  # pgie config, not from here. Kept in sync for clarity.)
+  # (Unused by the deepstream backend: nvinfer takes the selected model's
+  # ONNX/engine from its pgie config, archipelago.onnx by default. These name
+  # the coco files.)
   model_engine: yolo11n_ds.engine
   model_pt: yolo11n.pt
   confidence: 0.35
@@ -122,10 +123,10 @@ detector:
   model: archipelago
   # NVIDIA Optical Flow Accelerator (OFA), via the DeepStream `nvof` element.
   # Off by default in the code (DetectorConfig.optical_flow=False; a fresh
-  # install or any other mode never enables it on its own) — enabled here as
-  # this boat's deployment choice. When on, it adds an nvof element (plus one
-  # in-NVMM colour conversion to NV12) to the batched stream after the
-  # tracker, and reports one robust per-camera global image-motion vector in
+  # install or any other mode never enables it on its own), and off here too
+  # (it cost about 20 ms on the boat); set true to enable. When on, it adds
+  # an nvof element (plus one in-NVMM colour conversion to NV12) to the
+  # batched stream after the tracker, and reports one robust per-camera global image-motion vector in
   # GET /health (optical_flow). It is a MEASUREMENT ONLY — nothing in
   # detection, tracking, geometry, collision logic or the DetectionEvent
   # contract consumes it. Hardware-validated 2026-08-10, see

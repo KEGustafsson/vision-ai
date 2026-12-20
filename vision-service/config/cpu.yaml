@@ -1,7 +1,7 @@
 # CPU mode: real YOLO11 inference on CPU, frames from a video file or RTSP
 # (software decode). Useful for testing real detections without a Jetson.
 mode: cpu
-mock_source: synthetic   # set to a video file path, or use RTSP urls below
+mock_source: synthetic   # a video file path, or set VISION_CAMERA_FORWARD_URL / _AFT_URL
 
 detector:
   backend: torch-cpu

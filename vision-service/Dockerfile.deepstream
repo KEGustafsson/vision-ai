@@ -192,18 +192,19 @@ RUN for f in deepstream/archipelago*.onnx; do \
     && cp -R deepstream deepstream-image \
     && cat /proc/sys/kernel/random/uuid > deepstream-image/.image-id
 
-# Entrypoint: seeds the default COCO ONNX into the (bind-mounted, possibly
+# Entrypoint: seeds the COCO ONNX into the (bind-mounted, possibly
 # empty) deepstream/ dir when it's absent, then execs the CMD — so
 # `docker compose ... up -d --build` works from a clean clone in ONE command,
 # with no hand-placed ONNX. Alternative models (forward-watch /
-# marine-surveillance) are still dropped in per docs/jetson-setup.md.
+# marine-surveillance) are still dropped in per docs/jetson-deepstream.md.
 # The script came in with `COPY scripts` above and is shared with the JetPack 5
 # image (Dockerfile.deepstream.xavier); it lives in the build context rather
 # than in a Dockerfile heredoc because heredocs need the BuildKit dockerfile
 # 1.4+ frontend, which the older Docker on the JetPack 5 boxes does not have.
 
 # Only ONE detection model runs at a time (detector.model in deepstream.yaml).
-# The COCO model (yolo11n_ds.onnx, above) is the default. To run the alternative
+# The archipelago model (the committed deepstream/archipelago.onnx) is the
+# default; the COCO one (yolo11n_ds.onnx, above) is the fallback. To run the alternative
 # forward-watch marine model instead, fetch its ONNX into deepstream/ BEFORE the
 # build so the `COPY deepstream` above bakes it in:
 #   python3 scripts/download_forward_watch.py

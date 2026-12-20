@@ -56,7 +56,13 @@ difference is confined to the Dockerfile and compose file:
 
 DeepStream 6.3 is the last release for JetPack 5 (6.4 and later require
 JetPack 6), and it fixes the container's interpreter at Python 3.8 because the
-official `pyds` binding is compiled against it.
+official `pyds` binding is compiled against it. That costs nothing in the
+application: every module already carries `from __future__ import annotations`
+and the Pydantic models use `Optional`/`Dict`/`List`, so the same sources run
+unchanged — but the dependency versions have to be the last ones that still
+publish 3.8 wheels, which is what `constraints-xavier.txt` pins (and why it
+exists as a second file rather than a tweak to `constraints.txt`). CI still runs
+the test suite on 3.11.
 
 > **Version-pairing note.** NVIDIA pairs DeepStream 6.3 with JetPack 5.1.2 /
 > L4T **35.4.1**. The board this was built and verified on runs L4T **35.6.4**,
@@ -71,13 +77,7 @@ official `pyds` binding is compiled against it.
 > the glue libraries below talk to the running kernel driver and deliberately
 > mismatching them would be worse than the version-pairing gap it papers over.
 > If you move to a different L4T, re-run the verification rather than assuming
-> it carries. That costs nothing in the
-application: every module already carries `from __future__ import annotations`
-and the Pydantic models use `Optional`/`Dict`/`List`, so the same sources run
-unchanged — but the dependency versions have to be the last ones that still
-publish 3.8 wheels, which is what `constraints-xavier.txt` pins (and why it
-exists as a second file rather than a tweak to `constraints.txt`). CI still runs
-the test suite on 3.11.
+> it carries.
 
 Everything below applies to both boards unless a section says otherwise; see
 [Xavier NX notes](#xavier-nx-notes) for the JetPack 5 specifics.
@@ -242,8 +242,9 @@ allocation can OOM (`failed to activate bufferpool`); restart them after.
   UID 10001 (as the jetson image already requires for `models/`). Run
   `vision-service/scripts/fix_host_permissions.sh` once per host to grant this via
   ACL (`setfacl`) without changing ownership or opening the dirs to everyone. A
-  container stuck restart-looping with `WARN could not write .../yolo11n_ds.onnx`
-  or `ERROR: Cannot access ONNX file` in its logs means this hasn't been run (or
+  container stuck restart-looping with `deepstream-entrypoint: ERROR cannot write
+  .../yolo11n_ds.onnx and no model is present there` or
+  `ERROR: Cannot access ONNX file` in its logs means this hasn't been run (or
   the dirs were recreated since). If your nvidia container runtime denies GPU
   access to non-root, set `user: root` on the deepstream compose service as a
   documented exception instead.
@@ -469,9 +470,11 @@ first if you would rather not wait for the fallback.
 
 `detector.imgsz: 768` is shared with the Orin and is what
 `Dockerfile.deepstream.xavier` bakes into the ONNX (build arg `YOLO_IMGSZ`).
-The Xavier NX is the slower board, so if `GET /health` shows the event rate
-falling short of `server.target_fps`, or `tegrastats` shows the GPU pinned, drop
-to 640.
+The Xavier NX is the slower board, so if the per-camera event rate (count
+`/events/recent` as in v12's README,
+["Check it keeps up"](../training/archipelago_models/v12/README.md#check-it-keeps-up))
+falls clearly below what `coco` gives on this board, or `tegrastats` shows the
+GPU pinned, drop to 640. `server.target_fps` is a cap, not the expected rate.
 
 **These steps are for the `coco` model only.** On the default `archipelago`
 model, follow [Archipelago at 640 on a source build](#archipelago-at-640-on-a-source-build)
@@ -808,8 +811,10 @@ GPU.
 ## Detection model selection
 
 Exactly **one** detection model runs at a time — the two are never active
-together. Pick it with `detector.model` in `config/deepstream.yaml` (or the
-`VISION_DETECTOR_MODEL` env var) and restart:
+together. Pick it with `detector.model` in `config/deepstream.yaml` and
+restart (`docker compose -f <file> restart vision-service`), or with the
+`VISION_DETECTOR_MODEL` variable in `.env` and `docker compose -f <file> up -d`:
+`restart` keeps the environment the container was created with.
 
 | `detector.model` | nvinfer config | classes |
 |---|---|---|
@@ -836,7 +841,7 @@ confidence 0.35) with a little lower person precision (0.845 against 0.897).
 It needs Signal K plugin 0.2.0 or newer: an older plugin drops all of its
 vessels before collision and dark-target alerting, even though the boxes show
 on the overlay. **Upgrade the plugin before the container.** For the stock COCO
-model, set `VISION_DETECTOR_MODEL=coco`. To run your own archipelago export,
+model, set `VISION_DETECTOR_MODEL=coco` in `.env` and run `up -d`. To run your own archipelago export,
 or the Xavier's 640 file, put it in place of `archipelago.onnx` as in
 [training-archipelago.md](training-archipelago.md#use-it); on a release install
 an image update keeps that copy.
@@ -906,7 +911,7 @@ or `coco` if MOB matters.
   backend → the SignalK plugin drops events failing schema validation; ensure its
   installed `schema/detection-event.schema.json` includes `deepstream` in the
   `Backend` enum and restart the plugin.
-- **Container restart-looping on `WARN could not write .../yolo11n_ds.onnx`** →
+- **Container restart-looping on `deepstream-entrypoint: ERROR cannot write .../yolo11n_ds.onnx`** →
   see the Non-root note above; run `vision-service/scripts/fix_host_permissions.sh`.
 - **`optical flow: … continuing WITHOUT OFA`** in the logs, or
   `optical_flow.<cam>.state == "error"` in `/health` → the `nvof` element could

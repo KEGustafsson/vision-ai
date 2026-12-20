@@ -128,7 +128,8 @@ scores on that split are not comparable with these.
 | coco/vessel | archipelago v11 | 0.499 | 0.418 | 0.711 | 0.180 | |
 | coco/vessel | **archipelago v12** | **0.534** | **0.454** | **0.771** | **0.220** | |
 
-Against `coco` and v1 it is ahead in all 12 scored areas. Against v11 it is
+Against `coco` and v1 it is ahead, or within 0.01, in all 12 scored areas
+(it trails v1 only on ABOships buoy AP50, 0.723 against 0.729). Against v11 it is
 ahead or level in 10; it is behind on ABOships buoy AP50 and LaRS swimmers.
 
 ### LaRS (new to all the models)
@@ -225,14 +226,15 @@ if the one before it worked (`&&`). First, check the file against the
 table above (if `sha256sum` reports `FAILED`, stop: copy it again and do not
 go on to the second block), create the
 container if there is none yet (it is created, not started), and take a
-config folder out of it set to 640 (`detector.imgsz` has no env override):
+config folder out of it set to 640 (`detector.imgsz` has no env override; a
+`./config` you already copied out for calibration is used as it is):
 
 ```bash
 C="docker compose -f docker-compose.deepstream-xavier.yml"
 echo "7634cf94f7180d2eed75bc6c3e63371682fa78aafe570e3d9b98bd07d7fd8444  archipelago_640.onnx" |
   sha256sum -c - &&
   { [ -n "$($C ps -aq vision-service)" ] || $C create vision-service; } &&
-  $C cp vision-service:/opt/vision-service/config ./config &&
+  { [ -d config ] || $C cp vision-service:/opt/vision-service/config ./config; } &&
   sed -i -E 's/^(  imgsz:[[:space:]]*)768([[:space:]]*(#.*)?)$/\1640\2/' config/deepstream.yaml &&
   grep -nE '^  imgsz:[[:space:]]*640([[:space:]]|$)' config/deepstream.yaml   # expect: imgsz: 640
 ```
@@ -279,8 +281,10 @@ batch. Each batch therefore has about 83 ms.
 
   It prints every camera from `GET /cameras` and counts only the last 5 s of
   wall-clock time, so a camera that has stopped shows `STALE` rather than its
-  old rate or nothing. Each camera should come close to `server.target_fps`
-  (12 here; 6–12/s depending on the setting). Clearly fewer means it is not keeping up.
+  old rate or nothing. Each camera should come close to what `coco` gives on
+  the same board and cameras (about 6/s per camera on the boat's);
+  `server.target_fps` (12) is a cap, not the expected rate. Clearly fewer than
+  `coco` means it is not keeping up.
 - **GPU load:** `tegrastats` shows GPU load as `GR3D_FREQ`. Pinned at ~99% means
   it is not keeping up.
 - **The picture:** on the MJPEG view (`/stream/forward.mjpg`), the overlay
@@ -298,7 +302,7 @@ GPU as `coco`. Its ONNX is in git history at commit `9812f57`
    `sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' config/deepstream.yaml && grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' config/deepstream.yaml`. Keep the
    `./config` mount if you have calibrated the cameras in that folder:
    re-commenting it drops that calibration too.
-3. Run `$C up -d`.
+3. Run `docker compose -f docker-compose.deepstream-xavier.yml up -d`.
 
 If the coco model's 768 engine is still in the volume, it starts in seconds;
 otherwise the first start builds it (minutes).

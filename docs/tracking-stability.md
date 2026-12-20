@@ -193,7 +193,8 @@ Per-track lifecycle over the canonical ids:
   re-emitted (dashed, `coasting: true`) at its last box advanced by damped
   velocity, for up to `stabilize_max_coast_frames`. A track with at least
   `stabilize_lock_hits` (default 30) fresh detections is **locked** and may
-  coast `stabilize_lock_coast_factor` (default 2×) longer — the same idea as
+  coast `stabilize_lock_coast_factor` (2× by default; 3× in
+  `config/deepstream.yaml`) longer — the same idea as
   ByteTrack's `track_buffer` and NvDCF's shadow tracking: an established
   vessel rides out a wave-occlusion dropout with box and id intact, while a
   young (possibly false) track still dies fast.

@@ -106,7 +106,7 @@ v1's 640 values are in `evaluation_test_640_4models.json`.
 Follow [v12's steps](../v12/README.md#on-the-boat-xavier-nx-at-640), with this
 folder's `archipelago_640.onnx` and its checksum above, including the Signal K
 plugin upgrade before and the vessel check after. The model's name in the
-container stays `archipelago.onnx`, so step 2 is:
+container stays `archipelago.onnx`, so the copy in v12's second block is:
 
 ```bash
 $C stop vision-service
@@ -115,7 +115,7 @@ $C run --rm --no-deps --entrypoint sh vision-service -c \
 $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
 ```
 
-To switch between v11 and v12 later, repeat step 2 with the other file and run
+To switch between v11 and v12 later, repeat this copy with the other file and run
 `$C up -d`. Removing the old engine makes the container build a new one for
 the copied model (this takes minutes).
 

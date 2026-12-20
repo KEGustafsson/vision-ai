@@ -573,9 +573,12 @@ rather than edited in place.
 ### Switch back to coco
 
 To run the stock COCO model instead, change the selector and its weights
-together, wherever you set them; the selector alone is not enough, since COCO
-decoding needs COCO weights (the torch/TensorRT service refuses to start on a
-mismatched pair):
+together, wherever you set them. In a mounted config file, and for the
+TensorRT engine, the selector alone is not enough, since COCO decoding needs
+COCO weights: on a mismatched pair the torch/TensorRT service starts with no
+detector (`/health` lists `detector unavailable (init failed)` for every
+camera). In `.env` on cpu, `VISION_DETECTOR_MODEL=coco` alone also switches
+the weights; setting both is harmless:
 
 - **`.env`**: set `VISION_DETECTOR_MODEL=coco`. On cpu also set
   `VISION_MODEL_PT=yolo11n.pt`; on jetson remove the `VISION_MODEL_ENGINE`
@@ -612,5 +615,6 @@ than falling back to COCO.
   sharing of images, annotations or metadata). A model trained with it stays
   private; it cannot be combined with publishing under the AGPL.
 - **Ultralytics** (the training code and YOLO11 weights) is AGPL-3.0, so the
-  model you train is too. That is why it is not baked into the published
-  images: keep it on your boat, or publish it under the AGPL.
+  model you train is too. The published images carry only the committed v12,
+  published under the AGPL; keep a model of your own on your boat, or publish
+  it under the AGPL.

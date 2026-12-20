@@ -21,6 +21,7 @@ services:
     image: vision-ai:jetson
     container_name: vision-service-jetson
     runtime: nvidia
+    restart: unless-stopped
     environment:
       VISION_MODE: jetson
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL}
