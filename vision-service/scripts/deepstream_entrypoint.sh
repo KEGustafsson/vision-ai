@@ -108,7 +108,9 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
     # is left for sync_model, which then refuses just that model, never COCO.
     rm -f "$ds_dir/.image-id.tmp"
     for stage in "$ds_dir"/archipelago*.onnx.tmp "$ds_dir"/.archipelago*.onnx.shipped.tmp; do
-        [ -e "$stage" ] || continue                  # an unmatched glob
+        # an unmatched glob (a dangling link is not one: it must go too, or a
+        # later write through it would land outside the volume)
+        [ -e "$stage" ] || [ -L "$stage" ] || continue
         rm -f "$stage" || echo "deepstream-entrypoint: cannot remove" \
             "$(basename "$stage") (is the volume read-only?); left in place" >&2
     done

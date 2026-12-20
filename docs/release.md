@@ -216,7 +216,10 @@ back to a release older than 0.2.0 with it mounted, set `model: coco` in it
 (on CPU also `model_pt: yolo11n.pt`): older images do not carry the
 archipelago weights, so the detector would not start. A non-empty
 `VISION_DETECTOR_MODEL` or `VISION_MODEL_PT` in `.env` overrides the folder,
-so set those to `coco` and `yolo11n.pt` too, or remove them.
+so set those to `coco` and `yolo11n.pt` too, or remove them. On TensorRT, an
+archipelago engine named in `VISION_MODEL_ENGINE` overrides it the same way:
+set it to `yolo11n.engine` and check that the board has built that engine
+([jetson-setup.md](jetson-setup.md)) before going back.
 
 ## Build from source instead
 

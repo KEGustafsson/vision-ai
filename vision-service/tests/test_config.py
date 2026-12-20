@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 import yaml
 
@@ -143,6 +145,18 @@ def test_pinning_the_stock_weights_on_the_cpu_image(monkeypatch):
     monkeypatch.delenv("VISION_MODEL_ENGINE", raising=False)
     s = config.load_settings()
     assert (s.detector.model, s.detector.model_pt) == ("coco", "yolo11n.pt")
+
+
+def test_pinning_the_stock_weights_by_path_on_the_cpu_image(monkeypatch):
+    # The same weights named by the path the detector resolves the bare name to
+    # (/opt/vision-service/models/yolo11n.pt in the image) pair the same way.
+    stock = str(Path(config.__file__).resolve().parent.parent / "models" / "yolo11n.pt")
+    monkeypatch.setenv("VISION_MODE", "cpu")
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "")
+    monkeypatch.setenv("VISION_MODEL_PT", stock)
+    monkeypatch.delenv("VISION_MODEL_ENGINE", raising=False)
+    s = config.load_settings()
+    assert (s.detector.model, s.detector.model_pt) == ("coco", stock)
 
 
 def test_set_weights_always_win_over_the_pairing(monkeypatch):

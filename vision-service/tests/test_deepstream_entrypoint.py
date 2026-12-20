@@ -494,6 +494,22 @@ def test_a_killed_starts_staging_files_are_cleared(tmp_path):
     assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
 
 
+def test_a_dangling_staging_link_is_removed_not_written_through(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    _ship(t, "v13\n")  # a new image's model
+    (t["image"] / ".image-id").write_text("image-2\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    for leftover in ("archipelago.onnx.tmp", f"{SHIPPED}.tmp"):
+        (t["vol"] / leftover).symlink_to(outside / leftover)
+    assert _run(t, sync=True).returncode == 0
+    assert not list(outside.iterdir())
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+    assert not any(p.is_symlink() for p in t["vol"].iterdir())
+
+
 def test_a_staging_file_that_will_not_go_never_stops_coco(tmp_path):
     t = _tree(tmp_path)
     _ship(t, "v12\n")
