@@ -250,7 +250,7 @@ this undoes an earlier `coco`), and start it again:
 C="docker compose -f docker-compose.deepstream-xavier.yml"
 $C stop vision-service &&
   $C run --rm --no-deps --entrypoint sh vision-service -c \
-    'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*' &&
+    'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*.engine' &&
   $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx &&
   { grep -q '^VISION_DETECTOR_MODEL=' .env &&
       sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env ||

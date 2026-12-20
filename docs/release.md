@@ -323,7 +323,7 @@ $C stop vision-service &&
     if [ -n "$h" ] && cat .archipelago.onnx.shipped \
          /opt/vision-service/deepstream-image/.archipelago.onnx.shipped 2>/dev/null |
          grep -qx "$h"; then
-      rm -f archipelago.onnx archipelago.onnx_b* && echo "removed the image model"
+      rm -f archipelago.onnx archipelago.onnx_b*.engine && echo "removed the image model"
     else
       echo "archipelago.onnx is not one an image shipped: kept"
     fi'
