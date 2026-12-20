@@ -475,7 +475,9 @@ def _apply_env(raw: dict) -> dict:
     if model:
         if not pt and model != was and model in _SHIPPED_PT and shipped_pair:
             # Never silent: a file of the operator's own mounted under a
-            # shipped name is replaced too. VISION_MODEL_PT keeps it.
+            # shipped name is replaced too. VISION_MODEL_PT keeps it. The full
+            # path, so a same-named file in the working directory is not what
+            # loads in its place.
             _log.warning(
                 "VISION_DETECTOR_MODEL=%s: loading %s in place of %s; "
                 "set VISION_MODEL_PT to keep other weights",
@@ -483,7 +485,7 @@ def _apply_env(raw: dict) -> dict:
                 _SHIPPED_PT[model],
                 det.get("model_pt", "yolo11n.pt"),
             )
-            det["model_pt"] = _SHIPPED_PT[model]
+            det["model_pt"] = str(MODELS_DIR / _SHIPPED_PT[model])
         det["model"] = model
     # Per-camera URL overrides
     cams = {c["name"]: c for c in raw.get("cameras", [])}

@@ -213,6 +213,14 @@ Files you added, such as another model's ONNX, are kept, and so is an
 `archipelago.onnx` you copied over the image's: the refresh replaces that file
 only while it is missing or one an image shipped. Their engines are deleted
 too, so the first start with that model rebuilds its engine as well.
+Archipelago is the default from 0.2.0 on, so a kept `archipelago.onnx` of your
+own runs after the update even if it lay unused under COCO before (the log
+shows `keeping archipelago.onnx (not one an image shipped)`). If it is the
+Xavier's 640 export, set `detector.imgsz: 640` in a mounted config as in
+[v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640):
+inference runs at the file's own size either way, but `imgsz` sets the
+tracker's working size, and 768 costs a Xavier more than the 640 file needs.
+Or keep COCO with `VISION_DETECTOR_MODEL=coco` in `.env`.
 An edit made inside the volume to one of the image's own files (say a pgie
 setting) is replaced: keep such tuning in a source build, or re-apply it. If a
 refresh is interrupted, the next start runs it again. The image's
@@ -251,16 +259,27 @@ still 0.2.0's. The older release reuses the same deepstream volume, and its firs
 start refreshes it and builds a COCO engine there, so it needs room
 (`df -h /var/lib/docker`: a few hundred MB free). If there is not, free space
 on the host. Or stop the service and remove the archipelago model 0.2.0
-installed, which the older release does not use, as long as it is the image's
-and not a model of your own. The older compose file has the same name, so
-run this before you download it: with the older file in place, this command
-would first pull that release's image, and a full disk can stop the pull.
+installed, which the older release does not use. The command below removes it
+(and its engines) only if its sha256 is one an image shipped, the same record
+the refresh goes by; an `archipelago.onnx` of your own is kept, and then free
+space on the host instead. The older compose file has the same name, so run
+this before you download it: with the older file in place, this command would
+first pull that release's image, and a full disk can stop the pull.
 
 ```bash
 C="docker compose -f docker-compose.deepstream.yml"   # on a Xavier: docker-compose.deepstream-xavier.yml
 $C stop vision-service &&
-  $C run --rm --no-deps --entrypoint sh vision-service -c \
-    'rm -f /opt/vision-service/deepstream/archipelago.onnx /opt/vision-service/deepstream/archipelago.onnx_b*'
+  $C run --rm --no-deps --entrypoint sh vision-service -c '
+    cd /opt/vision-service/deepstream || exit 1
+    [ -f archipelago.onnx ] || exit 0
+    h=$(sha256sum archipelago.onnx | cut -d" " -f1)
+    if [ -n "$h" ] && cat .archipelago.onnx.shipped \
+         /opt/vision-service/deepstream-image/.archipelago.onnx.shipped 2>/dev/null |
+         grep -qx "$h"; then
+      rm -f archipelago.onnx archipelago.onnx_b* && echo "removed the image model"
+    else
+      echo "archipelago.onnx is not one an image shipped: kept"
+    fi'
 ```
 
 Then use that release's own compose file, not 0.2.0's: download it from the
@@ -283,6 +302,15 @@ On TensorRT, each release keeps its engines in its own `models` volume, so
 build `yolo11n.engine` for the release you go back to before starting it: run
 the `export_engine.py` command shown in that release's compose file header,
 with that compose file.
+
+Then pull the older release's image and start it, with the older compose file
+(on TensorRT after building its engine):
+
+```bash
+C="docker compose -f docker-compose.deepstream.yml"   # the older release's file for your variant
+$C pull &&
+  $C up -d
+```
 
 ## Build from source instead
 

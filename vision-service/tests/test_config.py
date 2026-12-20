@@ -8,6 +8,19 @@ import app.config as config
 from app.config import DetectorConfig, _apply_env
 
 
+@pytest.fixture(autouse=True)
+def _empty_working_directory(monkeypatch, tmp_path):
+    # The detector loads a bare weights name from the working directory when a
+    # file of that name is there, and the pairing goes by the file loaded: a
+    # stray yolo11n.pt where pytest runs must not change what these tests see.
+    monkeypatch.chdir(tmp_path)
+
+
+def _image(weights: str) -> str:
+    """The image's own weights, as the pairing writes them: by full path."""
+    return str(config.MODELS_DIR / weights)
+
+
 def test_identity_retention_must_cover_reid_gap():
     # Retention shorter than the re-id gap would prune the waterline re-id's
     # candidate footprints before the gap closes — reject at config load.
@@ -75,8 +88,8 @@ def test_mounted_yaml_model_survives_empty_compose_env(monkeypatch, tmp_path):
     [
         # cpu.yaml's shipped pair, .env switched back to coco (an earlier guide
         # said to set only the selector): coco's own weights come with it.
-        (("archipelago", "archipelago.pt"), "coco", "yolo11n.pt"),
-        (("coco", "yolo11n.pt"), "archipelago", "archipelago.pt"),
+        (("archipelago", "archipelago.pt"), "coco", _image("yolo11n.pt")),
+        (("coco", "yolo11n.pt"), "archipelago", _image("archipelago.pt")),
         # weights the operator chose in the YAML are theirs: left alone
         (("archipelago", "my-run.pt"), "coco", "my-run.pt"),
         # no shipped weights for the new model: nothing to pair with
@@ -183,6 +196,17 @@ def test_an_own_file_under_a_stock_name_is_not_the_images(monkeypatch, tmp_path)
     assert (det["model"], det["model_pt"]) == ("archipelago", "yolo11n.pt")
 
 
+def test_paired_weights_are_the_images_even_beside_a_same_named_file(monkeypatch, tmp_path):
+    # Pairing brings the image's archipelago.pt, not a ./archipelago.pt that a
+    # bare name would load from the working directory.
+    (tmp_path / "archipelago.pt").write_bytes(b"other weights")
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "archipelago")
+    monkeypatch.delenv("VISION_MODEL_PT", raising=False)
+    raw = {"detector": {"backend": "torch-cpu", "model": "coco", "model_pt": "yolo11n.pt"}}
+    det = _apply_env(raw)["detector"]
+    assert config.resolve_model_file(det["model_pt"]) == _image("archipelago.pt")
+
+
 def test_pairing_says_which_weights_it_replaced(monkeypatch, caplog):
     monkeypatch.setenv("VISION_DETECTOR_MODEL", "archipelago")
     monkeypatch.delenv("VISION_MODEL_PT", raising=False)
@@ -208,7 +232,7 @@ def test_switching_the_cpu_image_back_to_coco_by_selector_alone(monkeypatch):
     monkeypatch.setenv("VISION_MODEL_PT", "")
     monkeypatch.delenv("VISION_MODEL_ENGINE", raising=False)
     s = config.load_settings()
-    assert (s.detector.model, s.detector.model_pt) == ("coco", "yolo11n.pt")
+    assert (s.detector.model, s.detector.model_pt) == ("coco", _image("yolo11n.pt"))
 
 
 # --- the default model ---------------------------------------------------------
