@@ -24,7 +24,12 @@ RUN if [ "$WITH_DETECTION" = "1" ]; then \
 COPY app ./app
 COPY config ./config
 COPY scripts ./scripts
-COPY models ./models
+# Model weights only with the detection stack: a mock build (WITH_DETECTION=0)
+# runs no detector, so it carries none (a bind mount, not COPY, so no layer of
+# the mock image holds them either).
+RUN --mount=type=bind,source=models,target=/tmp/models \
+    mkdir -p models \
+    && if [ "$WITH_DETECTION" = "1" ]; then cp -R /tmp/models/. models/; fi
 
 ENV VISION_MODE=mock \
     VISION_PORT=7000 \

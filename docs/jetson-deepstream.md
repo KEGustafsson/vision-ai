@@ -541,7 +541,7 @@ $C stop vision-service &&
   rm -f vision-service/deepstream/archipelago.onnx_b*.engine &&
   sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' "$Y" &&
   grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' "$Y" &&
-  $C up -d     # the first start builds the 768 engine (minutes)
+  VISION_DETECTOR_MODEL=archipelago $C up -d   # the first start builds the 768 engine (minutes)
 ```
 
 A **release install**
@@ -811,10 +811,19 @@ GPU.
 ## Detection model selection
 
 Exactly **one** detection model runs at a time — the two are never active
-together. Pick it with `detector.model` in `config/deepstream.yaml` and
-restart (`docker compose -f <file> restart vision-service`), or with the
-`VISION_DETECTOR_MODEL` variable in `.env` and `docker compose -f <file> up -d`:
-`restart` keeps the environment the container was created with.
+together. Pick it in one of two places:
+
+- **`VISION_DETECTOR_MODEL`**, which overrides the YAML: set it in `.env` and
+  run `docker compose -f <file> up -d` (`restart` keeps the environment the
+  container was created with). A value exported in your shell overrides
+  `.env`, so name the model on the command too:
+  `VISION_DETECTOR_MODEL=coco docker compose -f <file> up -d`.
+- **`detector.model`** in `config/deepstream.yaml`: first make sure nothing
+  overrides it. Remove the `VISION_DETECTOR_MODEL` line from `.env` (the
+  archipelago 640 steps above add one), `unset VISION_DETECTOR_MODEL` in your
+  shell, and run `docker compose -f <file> up -d` once to recreate the
+  container without it. After that, a YAML change needs only
+  `docker compose -f <file> restart vision-service`.
 
 | `detector.model` | nvinfer config | classes |
 |---|---|---|
@@ -841,7 +850,11 @@ confidence 0.35) with a little lower person precision (0.845 against 0.897).
 It needs Signal K plugin 0.2.0 or newer: an older plugin drops all of its
 vessels before collision and dark-target alerting, even though the boxes show
 on the overlay. **Upgrade the plugin before the container.** For the stock COCO
-model, set `VISION_DETECTOR_MODEL=coco` in `.env` and run `up -d`. To run your own archipelago export,
+model, set `VISION_DETECTOR_MODEL=coco` in `.env` and run
+`VISION_DETECTOR_MODEL=coco docker compose -f <file> up -d`. The COCO ONNX is
+built at 768, so if you had set `detector.imgsz: 640` for the archipelago 640
+file, set it back to 768 first (the rollback above shows how), or the tracker
+runs at 640 against a 768 model. To run your own archipelago export,
 or the Xavier's 640 file, put it in place of `archipelago.onnx` as in
 [training-archipelago.md](training-archipelago.md#use-it); on a release install
 an image update keeps that copy.

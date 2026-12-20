@@ -314,6 +314,17 @@ def test_the_images_record_carries_the_release_history(dockerfile):
     assert run.index("rm -f deepstream/*.released") < run.index("cp -R deepstream deepstream-image")
 
 
+def test_the_mock_image_carries_no_model_weights():
+    # Dockerfile.cpu builds both the mock image (WITH_DETECTION=0) and the cpu
+    # one: models/ comes in through a bind mount copied only with detection,
+    # never a COPY layer the mock image would inherit.
+    text = (SCRIPT.parent.parent / "Dockerfile.cpu").read_text()
+    assert "COPY models" not in text
+    run = text[text.index("RUN --mount=type=bind,source=models") :]
+    run = run[: run.index("\n\n")]
+    assert 'if [ "$WITH_DETECTION" = "1" ]; then cp -R /tmp/models/. models/; fi' in run
+
+
 def test_a_model_whose_listing_failed_is_still_recognised_by_the_next_image(tmp_path):
     # A volume's copy identical to image 1's, which could not be listed in the
     # volume. Image 2's record lists every released model, so image 2 still
@@ -453,27 +464,30 @@ def test_a_model_that_cannot_be_installed_stops_only_that_model(tmp_path, before
     assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
 
 
+def _hash_fails_on_call(t: dict, tmp_path: Path, n: int) -> str:
+    """A sha256sum that fails the ``n``-th hash of the volume's model only."""
+    sha = shutil.which("sha256sum")
+    count = tmp_path / "hash-count"
+    return (
+        f'case "$1" in {t["vol"]}/archipelago.onnx)\n'
+        f"  c=$(( $(cat {count} 2>/dev/null || echo 0) + 1 )); echo $c > {count}\n"
+        f'  [ $c -eq {n} ] && {{ echo "read error" >&2; exit 1; }};;\n'
+        "esac\n"
+        f'exec {sha} "$@"'
+    )
+
+
 def test_a_model_that_cannot_be_hashed_once_is_refused_not_trusted(tmp_path):
-    # The volume's copy cannot be hashed by the refresh, but can by the engine
-    # check right after: it may be an older image's model, so it must still be
-    # refused this start, and neither replaced nor kept as the operator's.
+    # The volume's copy is hashed by the engine check, then by the refresh, then
+    # (once installed) by the engine check again. If the refresh cannot hash it,
+    # it may be an older image's model, so it must be refused this start, and
+    # neither replaced nor kept as the operator's.
     t = _tree(tmp_path, image_id="image-1")
     _ship(t, "v12\n")
     assert _run(t, sync=True).returncode == 0
     (t["image"] / ".image-id").write_text("image-2\n")
     _ship(t, "v13\n")
-    sha = shutil.which("sha256sum")
-    flag = tmp_path / "failed-once"
-    r = _sync_with(
-        t,
-        tmp_path,
-        sha256sum=(
-            f'case "$1" in {t["vol"]}/archipelago.onnx)\n'
-            f'  [ -e {flag} ] || {{ : > {flag}; echo "read error" >&2; exit 1; }};;\n'
-            "esac\n"
-            f'exec {sha} "$@"'
-        ),
-    )
+    r = _sync_with(t, tmp_path, sha256sum=_hash_fails_on_call(t, tmp_path, 2))
     assert r.returncode == 0, r.stderr
     assert "started stale=[archipelago.onnx]" in r.stdout
     assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
@@ -481,6 +495,48 @@ def test_a_model_that_cannot_be_hashed_once_is_refused_not_trusted(tmp_path):
     r = _sync_with(t, tmp_path / "again")
     assert "started stale=[]" in r.stdout
     assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+
+
+def test_a_model_the_refresh_replaced_is_judged_by_its_own_check(tmp_path):
+    # The first engine check cannot hash the old copy, but the refresh then
+    # installs the image's model and checks that: the old copy's failure does
+    # not keep the new one from starting.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    r = _sync_with(t, tmp_path, sha256sum=_hash_fails_on_call(t, tmp_path, 1))
+    assert r.returncode == 0, r.stderr
+    assert "started stale=[]" in r.stdout
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+    record = t["vol"] / ".archipelago.onnx.sha256"
+    assert record.read_text().strip() == hashlib.sha256(b"v13\n").hexdigest()
+
+
+def test_other_models_records_are_written_before_the_image_model_is_installed(tmp_path):
+    # COCO's record update must not compete with the archipelago install for
+    # the volume's last free space: it is written first.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    (t["image"] / "yolo11n_ds.onnx").write_text("newer onnx\n")  # a new COCO ONNX too
+    _ship(t, "v13\n")
+    cp = shutil.which("cp")
+    record = t["vol"] / ".yolo11n_ds.onnx.sha256"
+    seen = tmp_path / "coco-record-at-install"
+    r = _sync_with(
+        t,
+        tmp_path,
+        cp=(
+            "for a; do last=$a; done\n"
+            f'case "$last" in */archipelago.onnx.tmp) cat {record} > {seen};; esac\n'
+            f'exec {cp} "$@"'
+        ),
+    )
+    assert r.returncode == 0, r.stderr
+    assert seen.read_text().strip() == hashlib.sha256(b"newer onnx\n").hexdigest()
 
 
 def test_a_killed_starts_staging_files_are_cleared(tmp_path):

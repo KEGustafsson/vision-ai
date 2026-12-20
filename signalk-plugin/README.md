@@ -146,7 +146,6 @@ the webapp; other apps may use it too.
 | Route | Purpose |
 |-------|---------|
 | `GET /targets` | Current targets, own ship, system state and container status |
-| `GET /config` | The plugin's effective settings (container URL with any credentials removed, features, cameras) |
 | `GET /setup` | What the setup steps need: plugin version, matching release, hardware hint, container status |
 | `GET` / `POST /detection` | Read or set the master detection switch |
 | `POST /target-limit` | Set the most targets kept per frame |

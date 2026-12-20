@@ -160,21 +160,6 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
     fi
 fi
 
-unsynced=""
-if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ]; then
-    for f in "$image_dir"/archipelago*.onnx; do
-        [ -e "$f" ] || continue                      # an unmatched glob
-        name=$(basename "$f")
-        if ! sync_model "$f" "$name"; then
-            echo "deepstream-entrypoint: cannot refresh $name from the image" \
-                 "(is the volume full or read-only?); $name will not start" \
-                 "until it can, and the next start tries again. Other models" \
-                 "start as usual." >&2
-            unsynced="$unsynced $name"
-        fi
-    done
-fi
-
 if [ ! -f "$dest" ] && [ -f "$seed" ]; then
     if cp "$seed" "$dest" 2>/dev/null; then
         echo "deepstream-entrypoint: seeded default ONNX -> $dest"
@@ -211,16 +196,15 @@ fi
 # VISION_DS_STALE_ENGINES instead (its record left as it was, so the next
 # start tries again), and the pipeline refuses to start only if that model is
 # the selected one, rather than run an engine that may not match its ONNX.
-stale=${unsynced# }
-for onnx in "$ds_dir"/*.onnx; do
-    [ -f "$onnx" ] || continue
+check_engines() {
+    onnx=$1
     name=$(basename "$onnx")
     record="$ds_dir/.$name.sha256"
     if ! sum=$(sha256sum "$onnx"); then
         echo "deepstream-entrypoint: cannot hash $name; its engine is not" \
              "trusted this start" >&2
         stale="$stale $name"
-        continue
+        return 0
     fi
     sum=${sum%% *}
     # A record that is there but cannot be read (or is empty) counts as an
@@ -231,7 +215,7 @@ for onnx in "$ds_dir"/*.onnx; do
         prior=1
         have=$(cat "$record" 2>/dev/null) || have=""
     fi
-    [ -n "$have" ] && [ "$have" = "$sum" ] && continue
+    [ -n "$have" ] && [ "$have" = "$sum" ] && return 0
     kept=0
     for engine in "$ds_dir/$name"_b*.engine; do
         [ -e "$engine" ] || continue                 # an unmatched glob
@@ -249,7 +233,7 @@ for onnx in "$ds_dir"/*.onnx; do
     done
     if [ "$kept" = 1 ]; then
         stale="$stale $name"
-        continue
+        return 0
     fi
     # An engine nvinfer builds now must be tied to THIS ONNX. A record left
     # naming the previous ONNX would let that one, copied back later, run this
@@ -269,7 +253,37 @@ for onnx in "$ds_dir"/*.onnx; do
                  "for $name stays on file times" >&2
         fi
     fi
+}
+
+# Every model's engines and record first, then the image's archipelago models:
+# a model installed below can then never take the room another model's record
+# update needs (COCO's, say, when the image brought a new COCO ONNX).
+stale=""
+for onnx in "$ds_dir"/*.onnx; do
+    [ -f "$onnx" ] || continue
+    check_engines "$onnx"
 done
+
+if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ]; then
+    for f in "$image_dir"/archipelago*.onnx; do
+        [ -e "$f" ] || continue                      # an unmatched glob
+        name=$(basename "$f")
+        if sync_model "$f" "$name"; then
+            # The file there now may not be the one checked above (a copy
+            # installed just now): check it again, and let that decide.
+            kept_stale=""
+            for s in $stale; do [ "$s" = "$name" ] || kept_stale="$kept_stale $s"; done
+            stale=$kept_stale
+            check_engines "$ds_dir/$name"
+        else
+            echo "deepstream-entrypoint: cannot refresh $name from the image" \
+                 "(is the volume full or read-only?); $name will not start" \
+                 "until it can, and the next start tries again. Other models" \
+                 "start as usual." >&2
+            stale="$stale $name"
+        fi
+    done
+fi
 VISION_DS_STALE_ENGINES=${stale# }
 export VISION_DS_STALE_ENGINES
 exec "$@"

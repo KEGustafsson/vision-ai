@@ -578,7 +578,10 @@ TensorRT engine, the selector alone is not enough, since COCO decoding needs
 COCO weights: on a mismatched pair the torch/TensorRT service starts with no
 detector (`/health` lists `detector unavailable (init failed)` for every
 camera). In `.env` on cpu, `VISION_DETECTOR_MODEL=coco` alone also switches
-the weights; setting both is harmless:
+the weights, but only while the config in use holds a shipped pair (the
+image's `archipelago` / `archipelago.pt`) and `.env` sets no
+`VISION_MODEL_PT`; with weights of your own, set both as below. Setting both
+is always safe:
 
 - **`.env`**: set `VISION_DETECTOR_MODEL=coco`. On cpu also set
   `VISION_MODEL_PT=yolo11n.pt`; on jetson remove the `VISION_MODEL_ENGINE`

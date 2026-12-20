@@ -204,9 +204,10 @@ curl -s "$SK/plugins/signalk-vision-ai/targets" | jq '{own:.ownShip, system:.sys
 curl -s "$SK/plugins/signalk-vision-ai/config" | jq          # MUST show no RTSP creds
 curl -s "$SK/plugins/signalk-vision-ai/snapshot/forward" -o $OUT/sk_proxy_forward.jpg && ls -l $OUT/sk_proxy_forward.jpg
 ```
-**PASS:** `/targets` returns own-ship + enriched targets; the plugin's `/config`
-holds no camera URLs, and its `containerUrl` has no `user:pass@`; the proxied
-snapshot is a valid JPEG. Also check the container's own config:
+**PASS:** `/targets` returns own-ship + enriched targets; `/config` (answered
+by Signal K itself with the plugin's stored settings, which shadow the
+plugin's own route) holds no camera URLs, and its `containerUrl` no
+`user:pass@`; the proxied snapshot is a valid JPEG. Also check the container's own config:
 `curl -s $NANO/config | jq '.cameras[].url'` shows `***redacted***`.
 
 ---
@@ -338,7 +339,7 @@ timeout 600 tegrastats --interval 2000 | tee $OUT/soak-tegrastats.log   # 10 min
 | container `(unhealthy)` in `docker ps` | `curl $NANO/health` | maps to `status:"degraded"`/unreachable — same as the two rows above |
 | `bearingTrue`/`position` null | own-ship heading/position | fix nav source; see 4.1 |
 | range mostly null / wild | `horizon_y`, `calibration_status` | calibrate (Phase 7) |
-| low FPS / hot | `nvpmodel`, both cameras full-rate | set MAXN+`jetson_clocks`; rely on context-camera prioritisation; on DeepStream `VISION_DETECTOR_MODEL=coco` (then `up -d`), or v12's 640 export on a Xavier |
+| low FPS / hot | `nvpmodel`, both cameras full-rate | set MAXN+`jetson_clocks`; rely on context-camera prioritisation; on DeepStream set `VISION_DETECTOR_MODEL=coco` in `.env` and run `VISION_DETECTOR_MODEL=coco docker compose -f <file> up -d`, or v12's 640 export on a Xavier |
 | RTSP creds visible in `/config` | should be redacted | regression — check `rest.get_config` |
 
 ---

@@ -25,7 +25,7 @@ channel (the same split described in [architecture.md](architecture.md)).
 | `GET /config` | Effective settings (camera `url`s redacted; other fields as configured) | `200` settings object | — |
 | `GET /cameras` | Configured camera names | `200` `["forward","aft"]` | — |
 | `GET /events/recent?n=` | Last `n` detection events (`n` 1–1000, default 20) | `200` `DetectionEvent[]` | — |
-| `POST /control` | Change runtime behaviour, no restart | `200` `{ "applied": { … } }` | `404` unknown camera (fields before `active_camera` are already applied) · `409` superseded client |
+| `POST /control` | Change runtime behaviour, no restart | `200` `{ "applied": { … } }` | `404` unknown camera: `confidence`, `max_targets` and `min_target_range_m` are already applied by then, whatever their order in the body; `mode_hint`, `labels` and `enabled` are not · `409` superseded client |
 | `POST /attitude` | Boat pitch/roll for IMU horizon compensation | `200` `{ "ok": true }` | `422` out of range (±π/2 rad) |
 | `GET /ptz` | Names of PTZ-capable cameras | `200` `{ "cameras": [...] }` | — |
 | `POST /ptz/{camera}` | ONVIF pan/tilt/zoom | `200` `{ "ok": true, "action": … }` | `404` no PTZ · `400` bad action · `502` camera unreachable |
