@@ -190,6 +190,29 @@ _RESTART_HOLDDOWN_S = 60.0
 _RESTART_MAX_SHORT_LIVED = 3
 # Exit status for that case (EX_OSERR — the board, not the code, ran out).
 _UNRECOVERABLE_EXIT_CODE = 71
+# Liveness check that does not depend on the supervisor. Every recovery above
+# runs on the supervisor thread or in the GLib loop, so if that thread itself
+# blocks in a GStreamer/GLib call that no timeout covers, nothing acts. Seen on
+# an Orin Nano 2026-12-18: after a CUDA fault the fresh process's third rebuild
+# died on "failed to activate bufferpool", the supervisor never logged again
+# (no restart counted, no teardown timeout, no exit), and detection stayed down
+# for 12 hours while /health said "degraded" and the process, and so the
+# container, stayed up. A plain thread that touches no GStreamer therefore exits
+# the process when detection is enabled and there has been neither a frame nor
+# a supervisor step for _HANG_EXIT_S, and the restart policy brings a fresh one.
+# Normal recovery never goes that long without a step: a stall rebuild comes
+# every _STALL_REBUILD_S, a backoff is at most _RESTART_BACKOFF_MAX_S and a
+# teardown at most _TEARDOWN_TIMEOUT_S, so a camera outage keeps riding along
+# in-process as before.
+_HANG_EXIT_S = 180.0
+# The same, while a pipeline is being brought up: nvinfer builds a missing
+# TensorRT engine inside that call, which takes minutes on an Orin and longer
+# on a Xavier, with no frame and no supervisor step meanwhile.
+_BRING_UP_HANG_EXIT_S = 1800.0
+_HANG_CHECK_S = 5.0
+# How long the hang exit waits for its log line before exiting regardless: the
+# logging lock could be part of what is stuck.
+_HANG_LOG_TIMEOUT_S = 5.0
 # Element names of the optional NVIDIA OFA (optical flow) branch. Kept in one
 # place so the bus-error handler can recognise an OFA fault and fall back.
 _OF_ELEMENTS = ("ofconv", "ofcaps", "of")
@@ -423,6 +446,13 @@ class DeepStreamPipeline:
         # backoff after a fatal GStreamer error/EOS (see _supervise).
         self._supervisor: Optional[threading.Thread] = None
         self._stopping = threading.Event()
+        # The hang watch (see _HANG_EXIT_S): the last supervisor step, whether a
+        # bring-up is under way, and the thread that checks them.
+        self._progress_at = time.monotonic()
+        self._bringing_up = False
+        self._hang_thread: Optional[threading.Thread] = None
+        # The watch's one log helper (see _hang_log_off_thread).
+        self._hang_log: Optional[threading.Thread] = None
         # Process exit for a wedged teardown; a seam so tests can observe it.
         self._exit = os._exit
         self._restart_count = 0
@@ -498,11 +528,22 @@ class DeepStreamPipeline:
         self._Gst = Gst
         self._pyds = pyds
         self._stopping.clear()
+        self._beat()
+        # Started before the first bring-up, so a bring-up that never returns is
+        # caught too (after _BRING_UP_HANG_EXIT_S, which leaves an engine build
+        # its time).
+        self._hang_thread = threading.Thread(
+            target=self._hang_watch, daemon=True, name="ds-hang-watch")
+        self._hang_thread.start()
 
         # First bring-up happens synchronously so a hard misconfiguration (bad
         # RTSP URL, missing plugin) still fails fast at startup. Subsequent
         # failures are recovered by the supervisor instead of going dark.
-        self._bring_up(Gst, GLib)
+        try:
+            self._watched_bring_up(Gst, GLib)
+        except Exception:
+            self._stopping.set()  # no pipeline to watch: end the hang watch too
+            raise
         self._supervisor = threading.Thread(
             target=self._supervise, args=(Gst, GLib), daemon=True, name="ds-supervisor")
         self._supervisor.start()
@@ -674,13 +715,17 @@ class DeepStreamPipeline:
         atexit and buffered handlers, and the reason for the restart is the one
         line that explains an otherwise silent container bounce in the log.
         """
+        self._log_flushed(msg, *args)
+        self._exit(code)
+
+    def _log_flushed(self, msg: str, *args) -> None:
+        """Log at critical and flush every handler."""
         self._log.critical(msg, *args)
         for handler in logging.getLogger().handlers:
             try:
                 handler.flush()
             except Exception:  # pragma: no cover - best effort before exit
                 pass
-        self._exit(code)
 
     def _supervise(self, Gst, GLib) -> None:
         """Run the GLib loop; on a fatal error/EOS, rebuild with backoff.
@@ -706,14 +751,14 @@ class DeepStreamPipeline:
                 # Stay fully torn down while detection is disabled; enable sets
                 # the event and we rebuild with fresh RTSP sessions.
                 while not self._stopping.is_set() and not self._enabled_evt.wait(timeout=1.0):
-                    pass
+                    self._beat()
                 if self._stopping.is_set():
                     break
                 try:
                     # Deliberately no backoff reset here: reaching PLAYING is not
                     # yet recovery (see _RESTART_HOLDDOWN_S). It is reset below,
                     # once the pipeline has actually stayed up.
-                    self._bring_up(Gst, GLib)
+                    self._watched_bring_up(Gst, GLib)
                 except Exception as exc:  # pragma: no cover - hardware dependent
                     # Same reasoning as the FAILURE branch in _bring_up: whatever
                     # was built before the throw must go to NULL, or it leaks.
@@ -738,9 +783,11 @@ class DeepStreamPipeline:
                     self._log.error("DeepStream loop error: %s", exc)
 
             lived = time.monotonic() - playing_since
+            self._beat()
             reason = self._exit_reason
             self._exit_reason = None
             self._tear_down(Gst)
+            self._beat()
             if self._stopping.is_set():
                 break
 
@@ -787,6 +834,84 @@ class DeepStreamPipeline:
                 break
             backoff = min(backoff * 2, _RESTART_BACKOFF_MAX_S)
 
+    def _beat(self) -> None:
+        """Record a supervisor step for the hang watch."""
+        self._progress_at = time.monotonic()
+
+    def _watched_bring_up(self, Gst, GLib) -> None:
+        """_bring_up, with the hang watch on its longer bring-up limit."""
+        self._bringing_up = True
+        self._beat()
+        try:
+            self._bring_up(Gst, GLib)
+        finally:
+            # Step first, flag second: _hang_reason reads the flag before the
+            # times, so a cleared flag always comes with a current step.
+            self._beat()
+            self._bringing_up = False
+
+    def _hang_reason(self, now: float) -> Optional[str]:
+        """Why the process should exit as hung, or None.
+
+        Hung means detection is enabled and there has been neither a frame from
+        any camera nor a supervisor step for longer than the limit. A rebuild
+        resets every camera's last_frame_at, so it counts as a step as well.
+        """
+        if self._stopping.is_set() or not self.enabled:
+            return None
+        # The flag before the times (see _watched_bring_up): read the other way
+        # round, a bring-up ending in between would pair its start time with
+        # the short limit.
+        bringing_up = self._bringing_up
+        last = max([self._progress_at] + [p.last_frame_at for p in self.workers.values()])
+        limit = _BRING_UP_HANG_EXIT_S if bringing_up else _HANG_EXIT_S
+        idle = now - last
+        if idle <= limit:
+            return None
+        during = " during bring-up" if bringing_up else ""
+        return (f"no frame and no pipeline step for {idle:.0f}s{during} "
+                f"(limit {limit:.0f}s; last error: {self._last_error})")
+
+    def _hang_log_off_thread(self, log, *args) -> Optional[threading.Thread]:
+        """Run one of the hang watch's log calls on a helper thread.
+
+        One helper at a time: while an earlier one is still inside its log call,
+        logging is stuck, so the call is skipped rather than leaving another
+        blocked thread behind each time. Returns the helper, or None if skipped.
+        """
+        if self._hang_log is not None and self._hang_log.is_alive():
+            return None
+        self._hang_log = threading.Thread(
+            target=log, args=args, daemon=True, name="ds-hang-log")
+        self._hang_log.start()
+        return self._hang_log
+
+    def _hang_watch(self) -> None:
+        """Exit the process when the pipeline is hung (see _HANG_EXIT_S)."""
+        while not self._stopping.wait(timeout=_HANG_CHECK_S):
+            reason = self._hang_reason(time.monotonic())
+            if reason is None:
+                continue
+            # Log on a helper thread: if the logging lock is part of the hang,
+            # the exit must not wait on it for longer than the bounded join.
+            logged = self._hang_log_off_thread(
+                self._log_flushed,
+                "DeepStream pipeline hung: %s. Nothing in this process is "
+                "recovering it, so exiting so the container restarts with a "
+                "fresh process.", reason)
+            if logged is not None:
+                logged.join(timeout=_HANG_LOG_TIMEOUT_S)
+            # Check again before committing: a stop, a /control off or a frame
+            # during the wait cancels the exit, and the watch carries on. That
+            # note is logged off this thread as well: a log call that blocks
+            # here would end the watch, and with it any later hang's exit.
+            if self._hang_reason(time.monotonic()) is None:
+                self._hang_log_off_thread(
+                    self._log.warning, "DeepStream hang cleared before the exit; not exiting.")
+                continue
+            self._exit(_WEDGED_EXIT_CODE)
+            return
+
     def restart_info(self) -> Dict[str, object]:
         """Auto-restart telemetry for /health: how many times the GStreamer
         pipeline has been rebuilt after a fault, the last error seen, and whether
@@ -806,6 +931,9 @@ class DeepStreamPipeline:
         if self._supervisor is not None:
             self._supervisor.join(timeout=5.0)
             self._supervisor = None
+        if self._hang_thread is not None:
+            self._hang_thread.join(timeout=_HANG_CHECK_S + 1.0)
+            self._hang_thread = None
         # Ensure the pipeline is released even if the supervisor never ran.
         try:
             import gi
@@ -876,6 +1004,7 @@ class DeepStreamPipeline:
         # with fresh RTSP connections on enable.
         if value:
             self.frames.resume()
+            self._beat()  # the hang watch starts counting again from here
             self._enabled_evt.set()
             # If a pipeline is somehow still up (e.g. disable landed mid-rebuild
             # and left a PAUSED graph), recycle it too rather than resume stale.

@@ -9,7 +9,7 @@
 #
 # The first start builds the TensorRT engine from the image's ONNX (several
 # minutes, RAM-hungry). It is kept in the "deepstream" volume, so later starts
-# take seconds. When the image changes (a new release, or a new edge build),
+# take seconds. When the image changes (a new release),
 # the container refreshes the volume from the image and builds a new engine on
 # its first start (VISION_DS_SYNC_FROM_IMAGE below), so it never runs the
 # previous image's ONNX, configs or engine.
@@ -17,7 +17,7 @@
 # Calibration: see docker-compose.cpu.yml.
 services:
   vision-service:
-    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:-edge}-deepstream-xavier
+    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:?set VISION_AI_VERSION in .env to a release version, e.g. 0.2.0}-deepstream-xavier
     container_name: vision-service
     restart: unless-stopped
     runtime: nvidia

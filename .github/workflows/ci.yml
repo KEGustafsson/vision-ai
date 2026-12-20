@@ -32,6 +32,8 @@ jobs:
           pip install -c constraints.txt -r requirements.txt pytest httpx
       - name: Run tests
         run: pytest
+      - name: Test the GHCR cleanup's keep/delete rule
+        run: pytest ../.github/scripts
       - name: Verify detection-event schema is up to date
         run: |
           python scripts/export_schema.py
@@ -91,6 +93,7 @@ jobs:
           # placeholders for validation.
           for stack in deploy/docker-compose.*.yml; do
             echo "::group::$stack"
+            VISION_AI_VERSION=0.0.0 \
             VISION_CAMERA_FORWARD_URL=rtsp://ci.invalid/forward \
             VISION_CAMERA_AFT_URL=rtsp://ci.invalid/aft \
               docker compose -f "$stack" config -q

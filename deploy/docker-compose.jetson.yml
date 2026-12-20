@@ -12,7 +12,7 @@
 # Calibration: see docker-compose.cpu.yml.
 services:
   vision-service:
-    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:-edge}-jetson
+    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:?set VISION_AI_VERSION in .env to a release version, e.g. 0.2.0}-jetson
     container_name: vision-service
     restart: unless-stopped
     runtime: nvidia
@@ -33,10 +33,7 @@ services:
       # Starts as a copy of the image's models/ (the YOLO11n and archipelago
       # weights); the engine built above lands here. Named per release, because
       # an engine only runs on the TensorRT it was built with: after an update,
-      # build it again. On "edge" all builds of main share one volume: after
-      # pulling a new edge image, run
-      # `docker compose -f docker-compose.jetson.yml down -v` and build the
-      # engine again.
+      # build it again.
       - models:/opt/vision-service/models
       # - ./config:/opt/vision-service/config:ro
     ports:
@@ -53,4 +50,4 @@ services:
             - capabilities: [gpu]
 volumes:
   models:
-    name: vision-ai-models-${VISION_AI_VERSION:-edge}
+    name: vision-ai-models-${VISION_AI_VERSION:?set VISION_AI_VERSION in .env to a release version, e.g. 0.2.0}

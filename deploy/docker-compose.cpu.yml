@@ -19,7 +19,7 @@
 #   docker compose -f docker-compose.cpu.yml cp vision-service:/opt/vision-service/config ./config
 services:
   vision-service:
-    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:-edge}-cpu
+    image: ghcr.io/kegustafsson/vision-ai:${VISION_AI_VERSION:?set VISION_AI_VERSION in .env to a release version, e.g. 0.2.0}-cpu
     container_name: vision-service
     restart: unless-stopped
     environment:
