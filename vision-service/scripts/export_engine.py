@@ -155,11 +155,11 @@ def export(weights: str, out: Optional[str], **kw) -> str:
             moved = os.path.join(stage, "engine")
             shutil.move(path, moved)
             path = moved
-        os.replace(path, out)
         if not had_weights and os.path.isfile(staged):
             # Keep the download where the weights were named, as before.
             os.makedirs(os.path.dirname(os.path.abspath(weights)), exist_ok=True)
             shutil.move(staged, weights)
+        os.replace(path, out)  # last: a failure before it leaves the engine as it was
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return out
