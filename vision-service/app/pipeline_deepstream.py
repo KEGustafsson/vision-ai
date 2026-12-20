@@ -1971,7 +1971,8 @@ class DeepStreamPipeline:
 
             brg = estimate_bearing(tr, cam, W)
             rng, method, rconf = estimate_range(
-                tr, cam, self.settings.geometry, W, H, horizon_y, horizon_slope)
+                tr, cam, self.settings.geometry, W, H, horizon_y, horizon_slope,
+                compensated)
 
             # Minimum-range gate (own-hull / very-near clutter), applied EARLY so
             # neither the event nor the overlay shows a too-close object. person is

@@ -35,6 +35,13 @@ detector:
 
 geometry:
   auto_horizon: false
+  # How far (degrees) the horizon line under a target may be off; sets each
+  # horizon range's confidence, 1 - error / depression (docs/geometry.md). The
+  # first holds for a calibrated or auto-detected row alone: raise it if the
+  # boat pitches more than about 1 deg underway with no IMU compensation. The
+  # second holds while IMU attitude compensation is applied.
+  horizon_error_deg: 1.0
+  horizon_error_compensated_deg: 0.3
   known_widths_m:
     person: 0.5
     buoy: 0.8

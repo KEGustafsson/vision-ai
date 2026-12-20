@@ -72,29 +72,39 @@ def person_in_water(track: RawTrack, horizon: Optional[HorizonLine],
 
 def estimate_range(track: RawTrack, cam: CameraConfig, geo: GeometryConfig,
                    width: int, height: int, horizon_y: Optional[float],
-                   horizon_slope: float = 0.0
+                   horizon_slope: float = 0.0, compensated: bool = False
                    ) -> Tuple[Optional[float], Optional[str], float]:
     """Return (range_m, method, confidence).
 
     ``horizon_y`` is the horizon row at the frame centre column; a non-zero
     ``horizon_slope`` (heel, rows per column) evaluates it at the target's own
     column and measures the depression perpendicular to the tilted horizon.
+    ``compensated`` says IMU attitude was applied to that horizon, which makes
+    it more trustworthy (``geometry.horizon_error_compensated_deg``).
+
+    Both methods are tried and the more confident one is reported (horizon on a
+    tie): far out, where a small horizon error swamps the depression, a
+    known-size range is the better estimate, and with it the target can still
+    be georeferenced.
     """
     waterline_y = track.y + track.h  # bottom of bbox = waterline contact
+    best: Tuple[Optional[float], Optional[str], float] = (None, None, 0.0)
     if horizon_y is not None:
         hy, object_y = horizon_y, waterline_y  # level: exactly the uncompensated path
         if horizon_slope:
             hy = horizon_y + horizon_slope * (track.cx - width / 2.0)
             depression_px = (waterline_y - hy) / math.sqrt(1.0 + horizon_slope * horizon_slope)
             object_y = hy + depression_px
+        error_deg = (geo.horizon_error_compensated_deg if compensated
+                     else geo.horizon_error_deg)
         res = range_by_horizon(object_y, hy, cam.height_m,
-                               cam.hfov_deg, width, height)
+                               cam.hfov_deg, width, height, error_deg)
         if res is not None:
-            return res[0], "horizon", res[1]
-    # Fall back to known-size ranging if we have a width prior for the label.
+            best = (res[0], "horizon", res[1])
+    # Known-size ranging, if we have a width prior for the label.
     real_w = geo.known_widths_m.get(track.label)
     if real_w:
         res = range_by_size(track.w, real_w, cam.hfov_deg, width)
-        if res is not None:
-            return res[0], "known_size", res[1]
-    return None, None, 0.0
+        if res is not None and (best[0] is None or res[1] > best[2]):
+            best = (res[0], "known_size", res[1])
+    return best

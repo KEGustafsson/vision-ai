@@ -28,6 +28,19 @@ update the plugin before the container.
 - The "Object types to detect" description names archipelago as the default
   model and lists what each model produces.
 
+### Fixed
+
+- Vision-only vessels (no AIS match) beyond about 10 m now get a position,
+  CPA and collision alarms. The container scored horizon ranges so low that
+  the plugin's georeferencing gate (`minRangeConfidence`, 0.3) dropped all of
+  them past about 10 m. A horizon range now scores 1 − (expected horizon error
+  ÷ depression angle): 1.0° by default, 0.3° with IMU attitude compensation
+  (`geometry.horizon_error_deg` / `horizon_error_compensated_deg`). The
+  container also reports a known-size range wherever it is the more confident
+  one. On a typical 2.5 m mount, horizon ranges now pass the gate out to about
+  85 m (about 190 m with compensation), and known size takes over beyond. The
+  plugin's gate is unchanged. See `docs/geometry.md`.
+
 ## [0.1.0]
 
 First pre-release, the first version published to npm and the Signal K App Store.

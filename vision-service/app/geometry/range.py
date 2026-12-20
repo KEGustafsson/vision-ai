@@ -12,8 +12,17 @@ Two methods:
    ``range = focal_px * real_width / pixel_width`` with
    ``focal_px = (W/2) / tan(hfov/2)``.
 
-Both return ``(range_m, confidence)``; confidence is a coarse 0..1 heuristic
-that the plugin uses to gate which targets get georeferenced.
+Both return ``(range_m, confidence)``. Confidence is 0..1 and the plugin gates
+georeferencing on it (``minRangeConfidence``), so it has to say how far a range
+can be trusted:
+
+* horizon: ``1 - horizon_error / depression`` (both angles), capped at 0.9.
+  ``horizon_error`` is how far the horizon line under the target may be off
+  (calibration, and pitch the camera sees but nothing compensates); the range's
+  relative error is about that ratio, since ``h / tan(theta)`` scales as
+  ``1 / theta``. Close in it is near 0.9; it falls toward the horizon and is 0
+  once the depression is no larger than the error.
+* known size: a fixed 0.4 (a class's real width varies widely).
 """
 
 from __future__ import annotations
@@ -40,8 +49,17 @@ MIN_DEPRESSION_FRAC = 0.01
 MAX_RANGE_M = 5000.0
 
 
+# Expected error (degrees) of the horizon line under a target when nothing
+# better is known: a calibrated row on a boat whose pitch is not compensated.
+DEFAULT_HORIZON_ERROR_DEG = 1.0
+# Known-size ranging's fixed confidence.
+KNOWN_SIZE_CONFIDENCE = 0.4
+
+
 def range_by_horizon(object_y: float, horizon_y: float, height_m: float,
-                     hfov_deg: float, width: int, image_height: int) -> Optional[Tuple[float, float]]:
+                     hfov_deg: float, width: int, image_height: int,
+                     horizon_error_deg: float = DEFAULT_HORIZON_ERROR_DEG
+                     ) -> Optional[Tuple[float, float]]:
     """Return (range_m, confidence) or None if the object is at/above the horizon
     or so close to it that the estimate would be pure noise."""
     if object_y <= horizon_y:
@@ -49,9 +67,9 @@ def range_by_horizon(object_y: float, horizon_y: float, height_m: float,
     if image_height <= 0:
         return None  # invalid frame dimensions; guards the divisions below
     # Depression as a fraction of the full image height (not just the rows below
-    # the horizon): this keeps both the noise gate and the confidence independent
-    # of the horizon's position in the frame, so two cameras with different
-    # horizon rows score an identical object identically.
+    # the horizon): this keeps the noise gate independent of the horizon's
+    # position in the frame, so two cameras with different horizon rows treat an
+    # identical object identically (the confidence, an angle ratio, is too).
     depression_frac = (object_y - horizon_y) / image_height
     if depression_frac < MIN_DEPRESSION_FRAC:
         return None
@@ -63,8 +81,8 @@ def range_by_horizon(object_y: float, horizon_y: float, height_m: float,
     rng = height_m / math.tan(theta)
     if rng > MAX_RANGE_M:
         return None
-    # Confidence ramps from ~0 at the horizon toward ~0.75-0.9 lower in the frame.
-    conf = max(0.0, min(0.9, depression_frac * 1.5))
+    # The range's relative error is about horizon_error / depression.
+    conf = max(0.0, min(0.9, 1.0 - math.radians(max(horizon_error_deg, 0.0)) / theta))
     return rng, conf
 
 
@@ -77,5 +95,5 @@ def range_by_size(pixel_width: float, real_width_m: float, hfov_deg: float,
     if pixel_width <= 1.0 or real_width_m <= 0:
         return None
     rng = focal_px(hfov_deg, width) * real_width_m / pixel_width
-    # Known-size ranging is coarse without precise calibration.
-    return rng, 0.4
+    # Known-size ranging is coarse: a class's real width varies widely.
+    return rng, KNOWN_SIZE_CONFIDENCE

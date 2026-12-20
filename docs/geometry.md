@@ -77,24 +77,39 @@ confidence rule that decide how far this method is actually used:
 
 - A waterline less than 1% of the image height below the horizon
   (`MIN_DEPRESSION_FRAC`), or a range beyond 5 km (`MAX_RANGE_M`), gets no
-  horizon range; known size (below) is tried instead.
-- `range_confidence` = 1.5 × the depression as a fraction of the image height,
-  capped at 0.9.
+  horizon range.
+- `range_confidence` = 1 − `horizon error` / θ, capped at 0.9 and never below
+  0. Since `h / tan(θ)` scales as `1 / θ`, an error of the horizon line under
+  the target makes about that relative error in the range. The expected error
+  is `geometry.horizon_error_deg` (1.0° by default): a calibrated or
+  auto-detected row on a boat whose pitch nothing compensates. With IMU attitude
+  compensation applied to the frame (`attitude_compensated`), it is
+  `geometry.horizon_error_compensated_deg` (0.3° by default).
 
-The plugin georeferences a target (position, CPA, chart target) only when
-`range_confidence` ≥ `minRangeConfidence`, 0.3 by default, which needs the
-waterline a fifth of the frame below the horizon. On a 1280×960 / 90° camera
-2.5 m up, that is about 10 m away: at 50 m the confidence is 0.06, and beyond
-about 190 m the 1% gate hands over to known size (0.4). So with the default
-gate, a horizon-ranged target farther than about 10 m gets no position, no
-CPA and no chart target unless it is matched to an AIS vessel. Its `range_m`
-still drives the dark-target alert, which does not use this gate.
+Both methods are tried for every target, and the more confident one is
+reported (horizon on a tie). The plugin georeferences a target (position, CPA,
+chart target) only when `range_confidence` ≥ `minRangeConfidence`, 0.3 by
+default. On a 1280×960 / 90° camera 2.5 m up, with the default errors:
+
+| | Horizon range used | Beyond that |
+|---|---|---|
+| No attitude compensation | out to about 85 m (confidence 0.9 close in, 0.65 at 50 m) | known size (0.4), when the label has a width; else horizon, passing the gate out to about 100 m |
+| Attitude compensated | out to about 190 m (the 1% gate) | known size (0.4) |
+
+So every vessel with a width prior can be georeferenced at any range the
+detector sees it, by horizon depression close in and by its size farther out.
+The horizon error is the safety-relevant setting: too small, and pitching that
+nothing compensates puts far targets in the wrong place with high confidence.
+Raise it if the boat pitches more than about 1° underway without IMU
+compensation. A target's `range_m` also drives the dark-target alert, which
+does not use the gate.
 
 ## Range by known size (fallback)
 
-When the horizon is unavailable (uncalibrated, or hidden by haze/land), or the
-horizon method declines a target too close to the horizon (above), distance
-falls back to a pinhole projection: a target of known real-world width that
+When the horizon is unavailable (uncalibrated, or hidden by haze/land), when
+the horizon method declines a target too close to the horizon, or when the
+horizon range is less confident than this one (above), distance comes from a
+pinhole projection: a target of known real-world width that
 appears `pixel_width` pixels wide must be at the range where the camera's focal
 length projects it to that size. It needs no horizon, only the object's assumed
 width (`geometry.known_widths_m`), so it works anywhere — but a wrong width
@@ -103,8 +118,7 @@ which passes the plugin's default gate.
 
 ![Range by known size, a pinhole projection seen from above: rays from the camera through the top and bottom of the object converge at the lens; the object of known real width (metres) projects onto the image plane at distance focal_px as a span of pixel_width. focal_px = (W/2)/tan(HFOV/2), and range = focal_px times real_width_m divided by pixel_width, reported at a low fixed confidence.](images/geometry-range-knownsize.svg)
 
-If no horizon range was found and the object's real-world width is known
-(`geometry.known_widths_m`):
+With the object's real-world width known (`geometry.known_widths_m`):
 
 ```text
 focal_px = (W / 2) / tan(HFOV / 2)

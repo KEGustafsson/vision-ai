@@ -184,6 +184,39 @@ def test_attitude_store_ages_out():
     assert s.status(now=103.0) == pytest.approx((0.1, -0.2, 3.0))
 
 
+def test_both_pipelines_pass_the_compensation_to_the_range_estimate():
+    # The horizon error, and so every horizon range's confidence, depends on it.
+    import inspect
+
+    from app import pipeline, pipeline_deepstream
+
+    for mod in (pipeline, pipeline_deepstream):
+        src = inspect.getsource(mod)
+        call = src[src.index("estimate_range(\n") :]
+        call = call[: call.index(")")]
+        assert call.rstrip().endswith("compensated"), mod.__name__
+
+
+def test_compensated_events_rate_their_horizon_ranges_by_the_compensated_error(monkeypatch):
+    from app import pipeline
+
+    seen = []
+    real = pipeline.estimate_range
+
+    def spy(*args, **kwargs):
+        seen.append(args[7] if len(args) > 7 else kwargs.get("compensated", False))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(pipeline, "estimate_range", spy)
+    app = create_app(load_settings("mock"))
+    with TestClient(app) as client:
+        deadline = time.time() + 5
+        while time.time() < deadline and True not in seen:
+            client.post("/attitude", json={"pitch_rad": 0.0, "roll_rad": math.radians(5.0)})
+            time.sleep(0.1)
+    assert True in seen
+
+
 def test_attitude_endpoint_compensates_events():
     settings = load_settings("mock")
     app = create_app(settings)
@@ -233,13 +266,15 @@ def test_without_attitude_range_and_mob_are_unchanged(label, y):
     line, comp = resolve_horizon(cam, 300.0, W, H, None)
     assert not comp
     got = estimate_range(t, cam, geo, W, H, line.y_center, line.slope)
-    # The pre-compensation algorithm, inlined.
+    # The uncompensated algorithm, inlined: the level row with the
+    # uncompensated horizon error, and the more confident method (horizon on a
+    # tie).
     wl = t.y + t.h
-    res = range_by_horizon(wl, 300.0, cam.height_m, cam.hfov_deg, W, H)
-    if res is not None:
+    res = range_by_horizon(wl, 300.0, cam.height_m, cam.hfov_deg, W, H, geo.horizon_error_deg)
+    ks = range_by_size(t.w, geo.known_widths_m[label], cam.hfov_deg, W)
+    if res is not None and res[1] >= ks[1]:
         want = (res[0], "horizon", res[1])
     else:
-        ks = range_by_size(t.w, geo.known_widths_m[label], cam.hfov_deg, W)
         want = (ks[0], "known_size", ks[1])
     assert got == want
     assert person_in_water(t, line, 300.0) == is_person_in_water(label, wl, 300.0)
