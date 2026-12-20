@@ -16,8 +16,9 @@ Use a test server: the aft camera's made-up person in the water raises a real
 docker compose -f docker-compose.mock.yml up -d --build
 ```
 
-Or pull the published mock image instead of building it:
-`docker compose -f deploy/docker-compose.mock.yml up -d`.
+Or pull the published mock image of a release instead of building it (use
+the plugin's version; only release images are published):
+`VISION_AI_VERSION=0.2.0 docker compose -f deploy/docker-compose.mock.yml up -d`.
 
 **Or as a local process:**
 

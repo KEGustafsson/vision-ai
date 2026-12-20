@@ -25,8 +25,12 @@ Tags:
 
 - `X.Y.Z-<variant>`: a release. Use these; the release's compose files do.
 - `<variant>` (e.g. `deepstream`): the latest stable release (1.0.0 or later).
-- `edge-<variant>`: the latest build of `main`. The compose files in `deploy/`
-  of a git checkout use these.
+
+Only release images are published. Builds of `main` and pull requests are not
+pushed, and after each release every image in the package that is not a
+published release's is deleted (see [Registry cleanup](#registry-cleanup)).
+The compose files in `deploy/` of a git checkout therefore have no default
+version: set `VISION_AI_VERSION` in `.env` to a release, e.g. `0.2.0`.
 
 The CPU, TensorRT and DeepStream images carry the YOLO11n weights. Each
 DeepStream image also carries the ONNX and the nvinfer parser for its
@@ -126,7 +130,12 @@ that proxy's address.
 ## Update
 
 Download the compose file of the new release and start it again. Docker
-pulls the new image and replaces the container:
+pulls the new image and replaces the container.
+
+First, if `.env` has a `VISION_AI_VERSION` line (the `deploy/` files of a git
+checkout need one), change it to the new version, or delete it when you have
+switched to a release's compose file. It overrides the version a release's
+compose file is pinned to, so `up` would otherwise start the old image again.
 
 ```bash
 cd ~/vision-ai
@@ -141,16 +150,12 @@ Files you added, such as another model's ONNX (`archipelago.onnx`), are kept,
 but their engines are deleted too, so the first start with that model rebuilds its engine as well.
 An edit made inside the volume to one of the image's own files (say a pgie
 setting) is replaced: keep such tuning in a source build, or re-apply it. If a
-refresh is interrupted, the next start runs it again. The same happens when
-you pull a new `edge` image, so it never runs the previous image's model or
-settings.
+refresh is interrupted, the next start runs it again.
 
 On the TensorRT variant, build the engine again with the `export_engine.py`
 step: its `models` volume is named per release (`vision-ai-models-0.2.0`, …),
 so a new release starts without one rather than with one built for an older
-TensorRT. On `edge` that volume is shared between builds; after pulling a new
-`edge` image, run `docker compose -f deploy/docker-compose.jetson.yml down -v`
-before building the engine again. List and remove old volumes with
+TensorRT. List and remove old volumes with
 `docker volume ls` and `docker volume rm`.
 
 Update the Signal K plugin to the same version.
@@ -185,11 +190,12 @@ is built under emulation), bakes in the YOLO11n weights from a pinned
 Ultralytics release, and joins the per-architecture images into one tag. It
 runs:
 
-- on every pull request that touches `vision-service/` or `deploy/`: all
-  variants, built but not pushed;
-- on every push to `main`: all variants, pushed as `edge-<variant>`;
+- on every pull request and push to `main` that touches `vision-service/` or
+  `deploy/`: all variants, built but not pushed;
 - from `release.yml` on a version tag: all variants, pushed as
-  `X.Y.Z-<variant>`.
+  `X.Y.Z-<variant>`, the only images ever pushed.
+
+Layer cache lives in the GitHub Actions cache, not in the registry.
 
 The Jetson and DeepStream images are built on runners with no GPU. Building
 them needs no GPU, but it means CI only proves they build: the pipeline itself
@@ -198,6 +204,45 @@ On JetPack 5 the DeepStream Python binding also needs L4T libraries that only a
 Jetson's NVIDIA container runtime provides, so the Xavier image's build in CI
 cannot import it. It checks instead that everything else the binding needs is
 in the image; a build on the Xavier itself still imports it.
+
+## Registry cleanup
+
+`.github/workflows/ghcr-cleanup.yml` keeps only release images in
+`ghcr.io/kegustafsson/vision-ai`. It runs as the last job of `release.yml`,
+once the GitHub Release exists, and deletes every package version that does
+not belong to a release version: images of a withdrawn release, a bare variant
+tag left pointing at one, untagged leftovers and any other tag. A release
+version is that of a published GitHub Release or of a `v*` git tag, and its
+images are the tags `X.Y.Z-<variant>` and `X.Y.Z-<variant>-<arch>` (so
+`1.0.0` does not keep `1.0.0-rc.1-cpu`) and the bare `<variant>` tags that
+share them. A release's multi-arch tags, its per-architecture images and their
+build attestations are kept.
+
+A cleanup never overlaps a release's pushes: `release.yml` and manual cleanup
+runs share one concurrency group, so they run one at a time. GitHub keeps only
+one *waiting* run per group, and a newer one cancels it: a release waiting
+behind another is cancelled by a manual cleanup started meanwhile (re-run it
+from the Actions tab). Images of a release still publishing are also kept
+because its git tag exists before its first image is pushed, and an untagged
+version younger than an hour is kept, as it may be part of a push whose tag
+has not landed yet. It deletes nothing if it finds no release image at all or
+cannot read a manifest it has to keep.
+
+To withdraw a release, delete its GitHub Release **and** its git tag (the tag
+alone keeps its images), then run the cleanup by hand from the Actions tab
+(**GHCR cleanup**, *Run workflow*, on the default branch; other branches are
+refused, as the run uses the code it checks out). A manual run is a dry run by
+default: it lists what it would delete; untick *dry-run* to delete.
+
+The cleanup will not withdraw the only release: with no release version left
+it deletes nothing. Delete those images by hand on the package's page:
+**View and manage all versions**, then delete each version, or delete the whole
+package under **Package settings**.
+
+Deleting needs admin access to the package. `GITHUB_TOKEN` has it when the
+package's settings (**Manage Actions access**) give this repository the Admin
+role; otherwise store a token with `read:packages` and `delete:packages` as the
+repository secret `GHCR_CLEANUP_TOKEN`.
 
 ## Cut a release
 
