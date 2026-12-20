@@ -563,14 +563,16 @@ cp -p .env .env.part &&          # a copy that keeps .env's permissions
   echo 'VISION_DETECTOR_MODEL=archipelago'
   echo 'VISION_MODEL_ENGINE=archipelago.engine'; } > .env.part &&
 mv .env.part .env &&
-VISION_DETECTOR_MODEL=archipelago VISION_MODEL_ENGINE=archipelago.engine $C up -d
+unset VISION_DETECTOR_MODEL VISION_MODEL_ENGINE &&   # .env decides from here on
+$C up -d
 ```
 
 The model and its engine go into `.env` together: the new `.env` is written
 beside it and moved over it in one step, so an interruption leaves either the
-old pair or the new one, never archipelago with COCO's engine. The same pair
-on the `up` line overrides any exported in your shell, which Compose would
-otherwise prefer to `.env`.
+old pair or the new one, never archipelago with COCO's engine. The `unset`
+drops a model or engine exported in your shell, which Compose would
+otherwise prefer to `.env`, for this start and the commands after it (remove
+such an export from your shell profile too).
 
 (The jetson config's `detector.imgsz` is 640; a model trained at 768 runs fine
 at 640.) To replace the model later, copy the new `.pt` in as above, build
