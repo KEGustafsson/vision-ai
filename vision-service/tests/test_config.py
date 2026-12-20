@@ -147,10 +147,19 @@ def test_pinning_the_stock_weights_on_the_cpu_image(monkeypatch):
     assert (s.detector.model, s.detector.model_pt) == ("coco", "yolo11n.pt")
 
 
-def test_pinning_the_stock_weights_by_path_on_the_cpu_image(monkeypatch):
-    # The same weights named by the path the detector resolves the bare name to
-    # (/opt/vision-service/models/yolo11n.pt in the image) pair the same way.
-    stock = str(Path(config.__file__).resolve().parent.parent / "models" / "yolo11n.pt")
+@pytest.mark.parametrize(
+    "stock",
+    [
+        # the path the detector resolves the bare name to
+        # (/opt/vision-service/models/yolo11n.pt in the image) ...
+        str(Path(config.__file__).resolve().parent.parent / "models" / "yolo11n.pt"),
+        # ... and a relative pin with no such file beside it, which the
+        # detector falls back to models/ for
+        "./yolo11n.pt",
+    ],
+)
+def test_pinning_the_stock_weights_by_path_on_the_cpu_image(monkeypatch, tmp_path, stock):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("VISION_MODE", "cpu")
     monkeypatch.setenv("VISION_DETECTOR_MODEL", "")
     monkeypatch.setenv("VISION_MODEL_PT", stock)
@@ -218,3 +227,12 @@ def test_jetson_stays_on_coco_until_an_archipelago_engine_is_built(monkeypatch):
     # archipelago one; defaulting to it would refuse to start.
     s = _shipped_settings(monkeypatch, "jetson")
     assert (s.detector.model, s.detector.model_engine) == ("coco", "yolo11n.engine")
+
+
+def test_null_yaml_weights_take_the_env_override(monkeypatch):
+    for var in _MODEL_VARS:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("VISION_MODEL_PT", "yolo11n.pt")
+    raw = {"detector": {"backend": "torch-cpu", "model": "coco", "model_pt": None}}
+    det = _apply_env(raw)["detector"]
+    assert (det["model"], det["model_pt"]) == ("coco", "yolo11n.pt")

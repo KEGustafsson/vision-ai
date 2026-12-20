@@ -213,13 +213,15 @@ Then uncomment the `./config:/opt/vision-service/config:ro` line under
 
 That folder selects the model of the release it was copied from. Before going
 back to a release older than 0.2.0 with it mounted, set `model: coco` in it
-(on CPU also `model_pt: yolo11n.pt`): older images do not carry the
-archipelago weights, so the detector would not start. A non-empty
-`VISION_DETECTOR_MODEL` or `VISION_MODEL_PT` in `.env` overrides the folder,
-so set those to `coco` and `yolo11n.pt` too, or remove them. On TensorRT, an
-archipelago engine named in `VISION_MODEL_ENGINE` overrides it the same way:
-set it to `yolo11n.engine` and check that the board has built that engine
-([jetson-setup.md](jetson-setup.md)) before going back.
+(on CPU also `model_pt: yolo11n.pt`, on TensorRT also
+`model_engine: yolo11n.engine`): older images do not carry the archipelago
+weights, so the detector would not start. A non-empty `VISION_DETECTOR_MODEL`,
+`VISION_MODEL_PT` or `VISION_MODEL_ENGINE` in `.env` overrides the folder, so
+set those to `coco`, `yolo11n.pt` and `yolo11n.engine` too, or remove them.
+On TensorRT each release keeps its engines in its own `models` volume, so
+build `yolo11n.engine` for the release you go back to: run the engine export
+command from [Install from a release](#install-from-a-release) with
+`VISION_AI_VERSION` in `.env` already set to that release.
 
 ## Build from source instead
 

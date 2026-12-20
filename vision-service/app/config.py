@@ -397,15 +397,30 @@ def _load_yaml(path: Path) -> dict:
 # The torch weights the images ship for a model (models/ in the image). Only a
 # model with shipped weights can be paired automatically; see _apply_env.
 _SHIPPED_PT = {"coco": "yolo11n.pt", "archipelago": "archipelago.pt"}
-# Where the detector resolves a bare weights name (app/detector/_resolve).
-_MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+# Where a weights or engine name that is not a path to a file is looked up.
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 
 
-def _shipped_model_for(pt: str) -> Optional[str]:
-    """The model whose shipped weights ``pt`` names, by bare name or by a path
-    that resolves to them (``/opt/vision-service/models/yolo11n.pt``)."""
+def resolve_model_file(name: str) -> str:
+    """The file the detector loads for ``model_pt`` / ``model_engine``: an
+    absolute path or one that exists (from the working directory) as given,
+    anything else from MODELS_DIR."""
+    p = Path(name)
+    if p.is_absolute() or p.exists():
+        return str(p)
+    return str(MODELS_DIR / name)
+
+
+def _shipped_model_for(pt: object) -> Optional[str]:
+    """The model whose shipped weights ``pt`` loads: the bare name, or any
+    reference the detector resolves to the same file (``./yolo11n.pt``,
+    ``/opt/vision-service/models/yolo11n.pt``). Anything else, a null YAML
+    value included, is no shipped weights."""
+    if not isinstance(pt, str) or not pt:
+        return None
+    loads = Path(resolve_model_file(pt)).resolve()
     for model, weights in _SHIPPED_PT.items():
-        if pt == weights or Path(pt).resolve() == (_MODELS_DIR / weights).resolve():
+        if pt == weights or loads == (MODELS_DIR / weights).resolve():
             return model
     return None
 
@@ -433,7 +448,7 @@ def _apply_env(raw: dict) -> dict:
     # weights whose classes do not match the model, leaving no detector). When
     # .env sets only one of them while the YAML still has an image's shipped
     # pair, the other follows: VISION_DETECTOR_MODEL=coco brings yolo11n.pt, and
-    # VISION_MODEL_PT=yolo11n.pt (or a path to it) brings coco, over cpu.yaml's
+    # VISION_MODEL_PT=yolo11n.pt (or any path to it) brings coco, over cpu.yaml's
     # archipelago pair just as over an older release's coco one. Weights or a
     # model the YAML or .env chose otherwise are never touched, and only a
     # backend that loads the torch weights pairs them (on tensorrt a stray

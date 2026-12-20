@@ -2,20 +2,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from ..config import Settings
+from ..config import resolve_model_file as _resolve
 from .base import Detector, RawTrack
 from .tracker import reid_options
-
-MODELS_DIR = Path(__file__).resolve().parent.parent.parent / "models"
-
-
-def _resolve(model: str) -> str:
-    p = Path(model)
-    if p.is_absolute() or p.exists():
-        return str(p)
-    return str(MODELS_DIR / model)
 
 
 def create_detector(settings: Settings) -> Detector:
