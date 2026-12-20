@@ -190,10 +190,13 @@ only while it is missing or one an image shipped. Their engines are deleted
 too, so the first start with that model rebuilds its engine as well.
 An edit made inside the volume to one of the image's own files (say a pgie
 setting) is replaced: keep such tuning in a source build, or re-apply it. If a
-refresh is interrupted, the next start runs it again. If the volume has no
-room for the image's `archipelago.onnx`, the rest is still refreshed and the
-COCO model starts; the archipelago model refuses to start
-(`cannot refresh archipelago.onnx`) until a start can copy it in.
+refresh is interrupted, the next start runs it again. The image's
+`archipelago.onnx` is copied in only while as much again stays free, so the
+copy never takes the room the selected model's engine and records (or a
+rollback's refresh) still need. Without that room, the rest is still
+refreshed and the COCO model starts; the archipelago model refuses to start
+(`not installing archipelago.onnx`, then `cannot refresh archipelago.onnx`)
+until a start finds the room and copies it in.
 
 On the TensorRT variant, build the engine again with the `export_engine.py`
 step: its `models` volume is named per release (`vision-ai-models-0.2.0`, …),

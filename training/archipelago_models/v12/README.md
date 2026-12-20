@@ -221,14 +221,17 @@ See [Use it](../../../docs/training-archipelago.md#use-it).
 
 Copy `archipelago_640.onnx` to the folder on the boat that holds
 `docker-compose.deepstream-xavier.yml` and `.env`. Each step below runs only
-if the one before it worked (`&&`). First, check the file, create the
+if the one before it worked (`&&`). First, check the file against the
+table above (if `sha256sum` reports `FAILED`, stop: copy it again and do not
+go on to the second block), create the
 container if there is none yet (it is created, not started), and take a
 config folder out of it set to 640 (`detector.imgsz` has no env override):
 
 ```bash
 C="docker compose -f docker-compose.deepstream-xavier.yml"
-sha256sum archipelago_640.onnx   # must match the table above
-{ [ -n "$($C ps -aq vision-service)" ] || $C create vision-service; } &&
+echo "7634cf94f7180d2eed75bc6c3e63371682fa78aafe570e3d9b98bd07d7fd8444  archipelago_640.onnx" |
+  sha256sum -c - &&
+  { [ -n "$($C ps -aq vision-service)" ] || $C create vision-service; } &&
   $C cp vision-service:/opt/vision-service/config ./config &&
   sed -i -E 's/^(  imgsz:[[:space:]]*)768([[:space:]]*(#.*)?)$/\1640\2/' config/deepstream.yaml &&
   grep -nE '^  imgsz:[[:space:]]*640([[:space:]]|$)' config/deepstream.yaml   # expect: imgsz: 640
@@ -250,7 +253,7 @@ $C stop vision-service &&
   { grep -q '^VISION_DETECTOR_MODEL=' .env &&
       sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env ||
       echo 'VISION_DETECTOR_MODEL=archipelago' >> .env; } &&
-  $C up -d &&
+  VISION_DETECTOR_MODEL=archipelago $C up -d &&
   $C logs -f vision-service   # the first start builds the TensorRT engine (minutes)
 ```
 

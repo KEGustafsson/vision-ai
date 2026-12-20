@@ -448,7 +448,9 @@ other model, but refuses to start that one until the cause is fixed:
   not help: the engine is checked against the ONNX.
 - **`cannot refresh <model>.onnx from the image`**: after an image update,
   the image's model could not be copied into the volume (it is full, or not
-  writable for the container). The volume's older copy does not run in its
+  writable for the container; it is copied only while as much again stays
+  free, and `not installing` above it gives the numbers). The volume's older
+  copy does not run in its
   place. Make room in the volume (for example, remove an ONNX and engines you
   no longer use) or fix its permissions, then restart: every start tries the
   copy again.

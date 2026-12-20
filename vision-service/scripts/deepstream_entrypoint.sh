@@ -94,6 +94,20 @@ sync_model() {
             return 0
         fi
     fi
+    # Install only with room to spare: as much again as the model stays free
+    # after the copy, for the records, identity and engines the selected model
+    # (COCO included) still has to write this start, or after a rollback. An
+    # unreadable free count does not block the install.
+    need=$(( $(wc -c < "$src") / 512 + 1 ))         # twice the size, in KiB
+    free=$(df -Pk "$ds_dir" 2>/dev/null | awk 'NR == 2 { print $4 }') || free=""
+    case "$free" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$free" -lt "$need" ]; then
+               echo "deepstream-entrypoint: not installing $name: ${free} KiB free," \
+                    "it needs ${need} KiB (its size again kept free)" >&2
+               return 1
+           fi ;;
+    esac
     list_shipped || return 1
     { cp "$src" "$target.tmp" && mv -f "$target.tmp" "$target"; } ||
         { rm -f "$target.tmp"; return 1; }

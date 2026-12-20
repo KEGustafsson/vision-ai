@@ -494,6 +494,44 @@ def test_a_killed_starts_staging_files_are_cleared(tmp_path):
     assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
 
 
+def _df_free(kib: int) -> str:
+    """A df that reports ``kib`` KiB available, in df -P's layout."""
+    return (
+        'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"\n'
+        f'echo "/dev/x 999999 0 {kib} 1% /"'
+    )
+
+
+@pytest.mark.parametrize("free_kib,installed", [(1, False), (10**9, True)])
+def test_a_model_installs_only_with_its_size_again_left_free(tmp_path, free_kib, installed):
+    # On a nearly full volume the unused default model must not take the room
+    # the selected model's record, identity and engine still need: it is
+    # refused instead, and the rest of the refresh (COCO) goes through.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13 " + "x" * 4096 + "\n")
+    r = _sync_with(t, tmp_path, df=_df_free(free_kib))
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / ".image-id").read_text() == "image-2\n"
+    if installed:
+        assert "started stale=[]" in r.stdout
+        assert (t["vol"] / "archipelago.onnx").read_text().startswith("v13 ")
+    else:
+        assert "started stale=[archipelago.onnx]" in r.stdout
+        assert "not installing archipelago.onnx" in r.stderr
+        assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
+
+
+def test_an_unreadable_free_count_does_not_block_the_install(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    r = _sync_with(t, tmp_path, df="exit 1")
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
+
+
 def test_a_dangling_staging_link_is_removed_not_written_through(tmp_path):
     t = _tree(tmp_path)
     _ship(t, "v12\n")
