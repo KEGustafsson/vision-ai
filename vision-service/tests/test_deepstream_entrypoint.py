@@ -448,6 +448,47 @@ def test_a_model_that_cannot_be_installed_stops_only_that_model(tmp_path, before
     assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
 
 
+def test_a_model_that_cannot_be_hashed_once_is_refused_not_trusted(tmp_path):
+    # The volume's copy cannot be hashed by the refresh, but can by the engine
+    # check right after: it may be an older image's model, so it must still be
+    # refused this start, and neither replaced nor kept as the operator's.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    sha = shutil.which("sha256sum")
+    flag = tmp_path / "failed-once"
+    r = _sync_with(
+        t,
+        tmp_path,
+        sha256sum=(
+            f'case "$1" in {t["vol"]}/archipelago.onnx)\n'
+            f'  [ -e {flag} ] || {{ : > {flag}; echo "read error" >&2; exit 1; }};;\n'
+            "esac\n"
+            f'exec {sha} "$@"'
+        ),
+    )
+    assert r.returncode == 0, r.stderr
+    assert "started stale=[archipelago.onnx]" in r.stdout
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
+    (tmp_path / "again").mkdir()
+    r = _sync_with(t, tmp_path / "again")
+    assert "started stale=[]" in r.stdout
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+
+
+def test_a_killed_starts_staging_files_are_cleared(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    for leftover in ("archipelago.onnx.tmp", f"{SHIPPED}.tmp", ".image-id.tmp"):
+        (t["vol"] / leftover).write_text("half a copy\n")
+    assert _run(t, sync=True).returncode == 0
+    assert not list(t["vol"].glob("*.tmp")) and not list(t["vol"].glob(".*.tmp"))
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
+
+
 def test_an_installed_model_is_not_copied_again_on_every_start(tmp_path):
     t = _tree(tmp_path)
     _ship(t, "v12\n")

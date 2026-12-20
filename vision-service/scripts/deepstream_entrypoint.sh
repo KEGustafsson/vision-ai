@@ -73,9 +73,11 @@ sync_model() {
     new=${new%% *}
     if [ -e "$target" ]; then
         if ! cur=$(sha256sum "$target"); then
+            # Neither replaced (it may be the operator's) nor trusted (it may be
+            # an older image's): the caller names it, so only it is refused.
             echo "deepstream-entrypoint: kept $name: cannot hash it to tell" \
                  "whether an image shipped it" >&2
-            return 0
+            return 1
         fi
         cur=${cur%% *}
         if [ "$cur" = "$new" ]; then
@@ -99,6 +101,11 @@ sync_model() {
 
 refreshed=""
 if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ]; then
+    # Staging files a killed start left behind (one model copy is tens of MB):
+    # this container is the volume's only writer, so none is in use now, and
+    # on a full volume they could take the room the refresh below needs.
+    rm -f "$ds_dir"/archipelago*.onnx.tmp "$ds_dir"/.archipelago*.onnx.shipped.tmp \
+          "$ds_dir/.image-id.tmp"
     want=$(cat "$image_dir/.image-id")
     have=$(cat "$ds_dir/.image-id" 2>/dev/null || true)
     if [ "$want" != "$have" ]; then

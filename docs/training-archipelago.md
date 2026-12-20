@@ -532,16 +532,18 @@ Then copy it in with the `cp` step below, as
 as written there. For your own weights, put their file in place of
 `archipelago-image.pt`. Skip the `cp` when the volume already has the right one.
 
+Each step runs only if the one before it succeeded. Leave out the `cp` line
+when the volume already has the right file.
+
 ```bash
-docker compose -f docker-compose.jetson.yml pull                    # the release's image, not a cached one
-docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
-docker compose -f docker-compose.jetson.yml cp \
-  archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt   # see above
-docker compose -f docker-compose.jetson.yml run --rm vision-service \
-  python3 scripts/export_engine.py --weights models/archipelago.pt --imgsz 640 \
-    --out models/archipelago.engine
-printf 'VISION_DETECTOR_MODEL=archipelago\nVISION_MODEL_ENGINE=archipelago.engine\n' >> .env
-docker compose -f docker-compose.jetson.yml up -d
+C="docker compose -f docker-compose.jetson.yml"
+$C pull &&                     # the release's image, not a cached one
+$C create vision-service &&
+$C cp archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt &&
+$C run --rm vision-service python3 scripts/export_engine.py \
+    --weights models/archipelago.pt --imgsz 640 --out models/archipelago.engine &&
+printf 'VISION_DETECTOR_MODEL=archipelago\nVISION_MODEL_ENGINE=archipelago.engine\n' >> .env &&
+$C up -d
 ```
 
 (`--imgsz 640` is `detector.imgsz` in the jetson config; a model trained at 768

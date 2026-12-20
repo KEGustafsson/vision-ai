@@ -44,9 +44,9 @@ The DeepStream and CPU images run the archipelago model by default; the
 TensorRT image stays on COCO, since its engine is built on the board. The
 archipelago model needs Signal K plugin 0.2.0 or newer (see [Update](#update)). For the stock COCO
 model, set `VISION_DETECTOR_MODEL=coco` in `.env` (on CPU also
-`VISION_MODEL_PT=yolo11n.pt`; on TensorRT, if you set
-`VISION_MODEL_ENGINE=archipelago.engine`, remove that line or set it to
-`yolo11n.engine`). To run your own model, or v12's 640 export on a
+`VISION_MODEL_PT=yolo11n.pt`; on TensorRT also
+`VISION_MODEL_ENGINE=yolo11n.engine`, which also overrides an engine a mounted
+`jetson.yaml` selects). To run your own model, or v12's 640 export on a
 Xavier, see [training-archipelago.md](training-archipelago.md#use-it).
 
 Run the image whose version matches the Signal K plugin. Both sides use the
@@ -83,8 +83,8 @@ with `$` written as `$$`, `"` as `\"` and `\` as `\\`. The plugin's setup
 guide writes the file this way for you.
 
 ```bash
-docker compose -f docker-compose.deepstream.yml pull
-docker compose -f docker-compose.deepstream.yml up -d
+docker compose -f docker-compose.deepstream.yml pull &&
+  docker compose -f docker-compose.deepstream.yml up -d
 ```
 
 ```bash
@@ -163,13 +163,18 @@ pulls the new image and replaces the container:
 ```bash
 cd ~/vision-ai
 curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
-docker compose -f docker-compose.deepstream.yml pull
-docker compose -f docker-compose.deepstream.yml up -d
+docker compose -f docker-compose.deepstream.yml pull &&
+  docker compose -f docker-compose.deepstream.yml up -d
 ```
 
 `pull` fetches the release's images even when an image with the same tag is
 already on the machine (`up -d` alone would run that one), for example from a
-withdrawn build that was later published again under the same version.
+withdrawn build that was later published again under the same version. If it
+fails, `up -d` does not run, so the old image is not started in its place.
+
+A DeepStream volume holds both models' ONNX files, about 50 MB, and their
+engines once built. Docker fills a new volume from the image, so a disk with
+less room than that fails at `up -d`; free space and run it again.
 
 On DeepStream the container notices that the image changed and, on its first
 start, copies the new image's ONNX, pgie configs and labels into its volume
@@ -205,6 +210,11 @@ docker compose -f docker-compose.deepstream.yml cp vision-service:/opt/vision-se
 
 Then uncomment the `./config:/opt/vision-service/config:ro` line under
 `volumes:` in the compose file and run `docker compose ... up -d` again.
+
+That folder selects the model of the release it was copied from. Before going
+back to a release older than 0.2.0 with it mounted, set `model: coco` in it
+(on CPU also `model_pt: yolo11n.pt`): older images do not carry the
+archipelago weights, so the detector would not start.
 
 ## Build from source instead
 
