@@ -147,9 +147,14 @@ to a model that reports vessels as `boat`, `sailboat` and `ship`.
 A plugin older than 0.2.0 drops all of them before collision and dark-target
 alerting, even though the boxes still show on the video overlay. If the plugin
 cannot be updated yet, set `VISION_DETECTOR_MODEL=coco` in `.env` (on CPU also
-`VISION_MODEL_PT=yolo11n.pt`) before updating the container. A calibration
-config folder copied out of an older image (see [Calibrate](#calibrate)) still
-selects `coco`; see
+`VISION_MODEL_PT=yolo11n.pt`) before updating the container. If `.env` on
+CPU sets `VISION_MODEL_PT` to weights of your own without a
+`VISION_DETECTOR_MODEL` line, add one naming the model those weights were
+trained as (`coco` for a COCO-class checkpoint) before updating: older
+releases selected `coco` by default, and the service refuses weights whose
+classes do not match the selected model, so it would start with no detector.
+A calibration config folder copied out of an older image (see
+[Calibrate](#calibrate)) still selects `coco`; see
 [training-archipelago.md](training-archipelago.md#use-it) to switch it.
 
 Next, if `.env` has a `VISION_AI_VERSION` line (the `deploy/` files of a git

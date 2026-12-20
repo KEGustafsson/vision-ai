@@ -496,30 +496,40 @@ committed file, not built by the image: for 640 on this board use v12's
 <a id="archipelago-at-640-on-a-source-build"></a>
 **Archipelago at 640 on a source build** (`docker-compose.deepstream.xavier.yml`,
 which bind-mounts the checkout's `vision-service/deepstream/` and
-`vision-service/config/`). From the repository root, stop the service first
-(never change an ONNX while it runs):
+`vision-service/config/`). Run these from the repository root. They stop the
+service first (never change an ONNX while it runs), and each step runs only
+if the one before it worked (`&&`), so a failed copy, or an `imgsz` line the
+edit did not change, stops before the start:
 
 ```bash
 C="docker compose -f docker-compose.deepstream.xavier.yml"
-$C stop vision-service
-cp training/archipelago_models/v12/archipelago_640.onnx vision-service/deepstream/archipelago.onnx
-rm -f vision-service/deepstream/archipelago.onnx_b*.engine
-sed -i 's/^  imgsz: 768$/  imgsz: 640/' vision-service/config/deepstream.yaml
-grep -n '^  imgsz:' vision-service/config/deepstream.yaml   # expect: imgsz: 640
-$C up -d     # the first start builds the 640 engine (minutes)
+Y=vision-service/config/deepstream.yaml
+$C stop vision-service &&
+  cp training/archipelago_models/v12/archipelago_640.onnx vision-service/deepstream/archipelago.onnx &&
+  rm -f vision-service/deepstream/archipelago.onnx_b*.engine &&
+  sed -i -E 's/^(  imgsz:[[:space:]]*)768([[:space:]]*(#.*)?)$/\1640\2/' "$Y" &&
+  grep -nE '^  imgsz:[[:space:]]*640([[:space:]]|$)' "$Y" &&
+  { ! grep -q '^VISION_DETECTOR_MODEL=' .env 2>/dev/null ||
+    sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env; } &&
+  $C up -d     # the first start builds the 640 engine (minutes)
 ```
 
-Git then shows both files as changed. To go back to the committed 768 model,
-restore only the ONNX and set `imgsz` back: `deepstream.yaml` also holds your
-camera calibration, which a checkout of the whole file would throw away.
+The `.env` step selects archipelago where an earlier switch to `coco` left a
+`VISION_DETECTOR_MODEL` line; archipelago is already the default otherwise.
+Git then shows the ONNX and `deepstream.yaml` as changed. To go back to the
+committed 768 model, restore only the ONNX and set `imgsz` back:
+`deepstream.yaml` also holds your camera calibration, which a checkout of the
+whole file would throw away.
 
 ```bash
-$C stop vision-service
-git checkout -- vision-service/deepstream/archipelago.onnx
-rm -f vision-service/deepstream/archipelago.onnx_b*.engine
-sed -i 's/^  imgsz: 640$/  imgsz: 768/' vision-service/config/deepstream.yaml
-grep -n '^  imgsz:' vision-service/config/deepstream.yaml   # expect: imgsz: 768
-$C up -d     # the first start builds the 768 engine (minutes)
+C="docker compose -f docker-compose.deepstream.xavier.yml"
+Y=vision-service/config/deepstream.yaml
+$C stop vision-service &&
+  git checkout -- vision-service/deepstream/archipelago.onnx &&
+  rm -f vision-service/deepstream/archipelago.onnx_b*.engine &&
+  sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' "$Y" &&
+  grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' "$Y" &&
+  $C up -d     # the first start builds the 768 engine (minutes)
 ```
 
 A **release install**

@@ -220,33 +220,38 @@ collision and dark-target alerting, while the video overlay still shows them.
 See [Use it](../../../docs/training-archipelago.md#use-it).
 
 Copy `archipelago_640.onnx` to the folder on the boat that holds
-`docker-compose.deepstream-xavier.yml` and `.env`. Then run:
+`docker-compose.deepstream-xavier.yml` and `.env`. Each step below runs only
+if the one before it worked (`&&`). First, check the file, create the
+container if there is none yet (it is created, not started), and take a
+config folder out of it set to 640 (`detector.imgsz` has no env override):
 
 ```bash
 C="docker compose -f docker-compose.deepstream-xavier.yml"
 sha256sum archipelago_640.onnx   # must match the table above
+{ [ -n "$($C ps -aq vision-service)" ] || $C create vision-service; } &&
+  $C cp vision-service:/opt/vision-service/config ./config &&
+  sed -i -E 's/^(  imgsz:[[:space:]]*)768([[:space:]]*(#.*)?)$/\1640\2/' config/deepstream.yaml &&
+  grep -nE '^  imgsz:[[:space:]]*640([[:space:]]|$)' config/deepstream.yaml   # expect: imgsz: 640
+```
 
-# 1. Run inference at 640. detector.imgsz has no env override, so mount a config folder.
-$C cp vision-service:/opt/vision-service/config ./config
-sed -i 's/^  imgsz: 768$/  imgsz: 640/' config/deepstream.yaml
-grep -n '^  imgsz:' config/deepstream.yaml     # expect: imgsz: 640
-#    In docker-compose.deepstream-xavier.yml, uncomment:
-#      - ./config:/opt/vision-service/config:ro
+In `docker-compose.deepstream-xavier.yml`, uncomment
+`- ./config:/opt/vision-service/config:ro`. Then stop the service (never
+change an ONNX while it runs), remove only the old archipelago engines (named
+`archipelago.onnx_b2_gpu0_fp16.engine`), put the model in the deepstream
+volume as `archipelago.onnx`, make sure archipelago is selected (the default;
+this undoes an earlier `coco`), and start it again:
 
-# 2. Stop the service (never change an ONNX while it runs), then put the model in
-#    the deepstream volume as archipelago.onnx. Remove only the old archipelago
-#    engines: they are named archipelago.onnx_b2_gpu0_fp16.engine.
-$C stop vision-service
-$C run --rm --no-deps --entrypoint sh vision-service -c \
-  'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
-$C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
-
-# 3. Make sure it is selected (the default; this undoes an earlier coco), and start it again.
-grep -q '^VISION_DETECTOR_MODEL=' .env \
-  && sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env \
-  || echo 'VISION_DETECTOR_MODEL=archipelago' >> .env
-$C up -d
-$C logs -f vision-service       # the first start builds the TensorRT engine (minutes)
+```bash
+C="docker compose -f docker-compose.deepstream-xavier.yml"
+$C stop vision-service &&
+  $C run --rm --no-deps --entrypoint sh vision-service -c \
+    'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*' &&
+  $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx &&
+  { grep -q '^VISION_DETECTOR_MODEL=' .env &&
+      sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env ||
+      echo 'VISION_DETECTOR_MODEL=archipelago' >> .env; } &&
+  $C up -d &&
+  $C logs -f vision-service   # the first start builds the TensorRT engine (minutes)
 ```
 
 Once it runs, put a boat in view and find that boat in the plugin's target
@@ -286,8 +291,8 @@ GPU as `coco`. Its ONNX is in git history at commit `9812f57`
 
 1. Set `VISION_DETECTOR_MODEL=coco` in `.env` (in place of the `archipelago`
    line). Removing the line is not enough: archipelago is the default.
-2. Set `imgsz` back to 768 in `config/deepstream.yaml`
-   (`sed -i 's/^  imgsz: 640$/  imgsz: 768/' config/deepstream.yaml`). Keep the
+2. Set `imgsz` back to 768 in `config/deepstream.yaml`, and check it took:
+   `sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' config/deepstream.yaml && grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' config/deepstream.yaml`. Keep the
    `./config` mount if you have calibrated the cameras in that folder:
    re-commenting it drops that calibration too.
 3. Run `$C up -d`.
