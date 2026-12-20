@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import pytest
@@ -166,6 +167,31 @@ def test_pinning_the_stock_weights_by_path_on_the_cpu_image(monkeypatch, tmp_pat
     monkeypatch.delenv("VISION_MODEL_ENGINE", raising=False)
     s = config.load_settings()
     assert (s.detector.model, s.detector.model_pt) == ("coco", stock)
+
+
+def test_an_own_file_under_a_stock_name_is_not_the_images(monkeypatch, tmp_path):
+    # The detector loads ./yolo11n.pt from the working directory when there is
+    # one: that file is the operator's, not the image's, so a selector alone
+    # must not replace it with the image's archipelago.pt.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "yolo11n.pt").write_bytes(b"own weights")
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "archipelago")
+    monkeypatch.delenv("VISION_MODEL_PT", raising=False)
+    det = _apply_env(
+        {"detector": {"backend": "torch-cpu", "model": "coco", "model_pt": "yolo11n.pt"}}
+    )["detector"]
+    assert (det["model"], det["model_pt"]) == ("archipelago", "yolo11n.pt")
+
+
+def test_pairing_says_which_weights_it_replaced(monkeypatch, caplog):
+    monkeypatch.setenv("VISION_DETECTOR_MODEL", "archipelago")
+    monkeypatch.delenv("VISION_MODEL_PT", raising=False)
+    with caplog.at_level(logging.WARNING, logger="vision"):
+        _apply_env(
+            {"detector": {"backend": "torch-cpu", "model": "coco", "model_pt": "yolo11n.pt"}}
+        )
+    assert "loading archipelago.pt in place of yolo11n.pt" in caplog.text
+    assert "VISION_MODEL_PT" in caplog.text
 
 
 def test_set_weights_always_win_over_the_pairing(monkeypatch):

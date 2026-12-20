@@ -246,7 +246,24 @@ That folder selects the model of the release it was copied from.
 
 ### Go back to a release older than 0.2.0
 
-Use that release's own compose file, not 0.2.0's: download it from the
+On DeepStream, check the disk first, while `.env` and the compose file are
+still 0.2.0's. The older release reuses the same deepstream volume, and its first
+start refreshes it and builds a COCO engine there, so it needs room
+(`df -h /var/lib/docker`: a few hundred MB free). If there is not, free space
+on the host. Or stop the service and remove the archipelago model 0.2.0
+installed, which the older release does not use, as long as it is the image's
+and not a model of your own. The older compose file has the same name, so
+run this before you download it: with the older file in place, this command
+would first pull that release's image, and a full disk can stop the pull.
+
+```bash
+C="docker compose -f docker-compose.deepstream.yml"   # on a Xavier: docker-compose.deepstream-xavier.yml
+$C stop vision-service &&
+  $C run --rm --no-deps --entrypoint sh vision-service -c \
+    'rm -f /opt/vision-service/deepstream/archipelago.onnx /opt/vision-service/deepstream/archipelago.onnx_b*'
+```
+
+Then use that release's own compose file, not 0.2.0's: download it from the
 release (for example
 `https://github.com/KEGustafsson/vision-ai/releases/download/v0.1.0/docker-compose.deepstream.yml`),
 and set `VISION_AI_VERSION` in `.env` to that release or delete the line. An
@@ -266,19 +283,6 @@ On TensorRT, each release keeps its engines in its own `models` volume, so
 build `yolo11n.engine` for the release you go back to before starting it: run
 the `export_engine.py` command shown in that release's compose file header,
 with that compose file.
-
-On DeepStream the older release reuses the same volume, and its first start
-refreshes it and builds a COCO engine there, so check the disk has room first
-(`df -h /var/lib/docker`: a few hundred MB free). If it does not, free space
-on the host. Or, with the service stopped, remove the archipelago model 0.2.0
-installed, which the older release does not use, as long as it is the image's
-and not a model of your own:
-
-```bash
-C="docker compose -f docker-compose.deepstream.yml"   # on a Xavier: docker-compose.deepstream-xavier.yml
-$C run --rm --no-deps --entrypoint sh vision-service -c \
-  'rm -f /opt/vision-service/deepstream/archipelago.onnx /opt/vision-service/deepstream/archipelago.onnx_b*'
-```
 
 ## Build from source instead
 

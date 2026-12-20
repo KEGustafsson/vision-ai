@@ -857,11 +857,12 @@ model, set `VISION_DETECTOR_MODEL=coco` in `.env` and run
 `VISION_DETECTOR_MODEL=coco docker compose -f <file> up -d`. The COCO ONNX is
 built at 768, so if you had set `detector.imgsz: 640` for the archipelago 640
 file, set it back to 768 first, or the tracker runs at 640 against a 768
-model. With `Y` the `deepstream.yaml` in use
-(`vision-service/config/deepstream.yaml` on a source build, the mounted
-`config/deepstream.yaml` on a release install):
+model. Set `Y` to the `deepstream.yaml` in use: the mounted
+`config/deepstream.yaml` on a release install,
+`vision-service/config/deepstream.yaml` on a source build:
 
 ```bash
+Y=config/deepstream.yaml   # on a source build: vision-service/config/deepstream.yaml
 sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' "$Y" &&
   grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' "$Y"
 ```

@@ -6,12 +6,15 @@ file (``config/<mode>.yaml``) -> ``VISION_*`` environment variables.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
+
+_log = logging.getLogger("vision")
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
@@ -412,15 +415,17 @@ def resolve_model_file(name: str) -> str:
 
 
 def _shipped_model_for(pt: object) -> Optional[str]:
-    """The model whose shipped weights ``pt`` loads: the bare name, or any
-    reference the detector resolves to the same file (``./yolo11n.pt``,
-    ``/opt/vision-service/models/yolo11n.pt``). Anything else, a null YAML
-    value included, is no shipped weights."""
+    """The model whose shipped weights ``pt`` loads: any reference the detector
+    resolves to that file in MODELS_DIR (``yolo11n.pt``, ``./yolo11n.pt``,
+    ``/opt/vision-service/models/yolo11n.pt``). The file decides, not the name:
+    a ``yolo11n.pt`` of the operator's own in the working directory, which the
+    detector loads instead, is no shipped weights. Neither is anything else, a
+    null YAML value included."""
     if not isinstance(pt, str) or not pt:
         return None
     loads = Path(resolve_model_file(pt)).resolve()
     for model, weights in _SHIPPED_PT.items():
-        if pt == weights or loads == (MODELS_DIR / weights).resolve():
+        if loads == (MODELS_DIR / weights).resolve():
             return model
     return None
 
@@ -469,6 +474,15 @@ def _apply_env(raw: dict) -> dict:
     # see DetectorConfig.model.
     if model:
         if not pt and model != was and model in _SHIPPED_PT and shipped_pair:
+            # Never silent: a file of the operator's own mounted under a
+            # shipped name is replaced too. VISION_MODEL_PT keeps it.
+            _log.warning(
+                "VISION_DETECTOR_MODEL=%s: loading %s in place of %s; "
+                "set VISION_MODEL_PT to keep other weights",
+                model,
+                _SHIPPED_PT[model],
+                det.get("model_pt", "yolo11n.pt"),
+            )
             det["model_pt"] = _SHIPPED_PT[model]
         det["model"] = model
     # Per-camera URL overrides
