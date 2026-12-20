@@ -293,8 +293,11 @@ def test_the_release_history_lists_the_committed_model():
     # A model committed without its hash in the history would, once a later
     # release replaces it, be kept on volumes that failed to record it.
     root = SCRIPT.parent.parent / "deepstream"
-    listed = [ln for ln in (root / "archipelago.onnx.released").read_text().splitlines()
-              if ln and not ln.startswith("#")]
+    listed = [
+        ln
+        for ln in (root / "archipelago.onnx.released").read_text().splitlines()
+        if ln and not ln.startswith("#")
+    ]
     digest = hashlib.sha256((root / "archipelago.onnx").read_bytes()).hexdigest()
     assert digest in listed, f"add {digest} to deepstream/archipelago.onnx.released"
     assert all(len(h) == 64 and set(h) <= set("0123456789abcdef") for h in listed)
@@ -303,7 +306,9 @@ def test_the_release_history_lists_the_committed_model():
 @pytest.mark.parametrize("dockerfile", ["Dockerfile.deepstream", "Dockerfile.deepstream.xavier"])
 def test_the_images_record_carries_the_release_history(dockerfile):
     text = (SCRIPT.parent.parent / dockerfile).read_text()
-    run = text[text.rindex("RUN ", 0, text.index(".shipped\"")) : text.index("deepstream-image/.image-id")]
+    run = text[
+        text.rindex("RUN ", 0, text.index('.shipped"')) : text.index("deepstream-image/.image-id")
+    ]
     assert '"$f.released"' in run  # merged into the record
     assert "rm -f deepstream/*.released" in run  # but not itself in the image
     assert run.index("rm -f deepstream/*.released") < run.index("cp -R deepstream deepstream-image")
@@ -489,11 +494,29 @@ def test_a_killed_starts_staging_files_are_cleared(tmp_path):
     assert (t["vol"] / "archipelago.onnx").read_text() == "v12\n"
 
 
+def test_a_staging_file_that_will_not_go_never_stops_coco(tmp_path):
+    t = _tree(tmp_path)
+    _ship(t, "v12\n")
+    assert _run(t, sync=True).returncode == 0
+    for leftover in ("archipelago.onnx.tmp", f"{SHIPPED}.tmp"):
+        (t["vol"] / leftover).write_text("half a copy\n")
+    # rm refuses the staging files only (as on a volume that went read-only).
+    r = _sync_with(
+        t,
+        tmp_path,
+        rm='for a; do case "$a" in *.onnx.tmp|*.shipped.tmp) exit 1;; esac; done; '
+        'exec /bin/rm "$@"',
+    )
+    assert r.returncode == 0, r.stderr
+    assert "cannot remove archipelago.onnx.tmp" in r.stderr
+    assert "started stale=[]" in r.stdout
+
+
 def test_an_installed_model_is_not_copied_again_on_every_start(tmp_path):
     t = _tree(tmp_path)
     _ship(t, "v12\n")
     assert _run(t, sync=True).returncode == 0
-    r = _sync_with(t, tmp_path, cp="echo copied \"$@\" >&2; exit 1")
+    r = _sync_with(t, tmp_path, cp='echo copied "$@" >&2; exit 1')
     assert r.returncode == 0, r.stderr
     assert "copied" not in r.stderr and "started stale=[]" in r.stdout
 

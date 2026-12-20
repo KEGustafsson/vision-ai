@@ -104,8 +104,14 @@ if [ "${VISION_DS_SYNC_FROM_IMAGE:-0}" = "1" ] && [ -f "$image_dir/.image-id" ];
     # Staging files a killed start left behind (one model copy is tens of MB):
     # this container is the volume's only writer, so none is in use now, and
     # on a full volume they could take the room the refresh below needs.
-    rm -f "$ds_dir"/archipelago*.onnx.tmp "$ds_dir"/.archipelago*.onnx.shipped.tmp \
-          "$ds_dir/.image-id.tmp"
+    # Only the identity's is fail-fast: a model's staging file that will not go
+    # is left for sync_model, which then refuses just that model, never COCO.
+    rm -f "$ds_dir/.image-id.tmp"
+    for stage in "$ds_dir"/archipelago*.onnx.tmp "$ds_dir"/.archipelago*.onnx.shipped.tmp; do
+        [ -e "$stage" ] || continue                  # an unmatched glob
+        rm -f "$stage" || echo "deepstream-entrypoint: cannot remove" \
+            "$(basename "$stage") (is the volume read-only?); left in place" >&2
+    done
     want=$(cat "$image_dir/.image-id")
     have=$(cat "$ds_dir/.image-id" 2>/dev/null || true)
     if [ "$want" != "$have" ]; then

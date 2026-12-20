@@ -214,7 +214,9 @@ Then uncomment the `./config:/opt/vision-service/config:ro` line under
 That folder selects the model of the release it was copied from. Before going
 back to a release older than 0.2.0 with it mounted, set `model: coco` in it
 (on CPU also `model_pt: yolo11n.pt`): older images do not carry the
-archipelago weights, so the detector would not start.
+archipelago weights, so the detector would not start. A non-empty
+`VISION_DETECTOR_MODEL` or `VISION_MODEL_PT` in `.env` overrides the folder,
+so set those to `coco` and `yolo11n.pt` too, or remove them.
 
 ## Build from source instead
 
