@@ -89,13 +89,13 @@ def plan_for_config(det, weights: Optional[str], image_weights: Dict[str, str]) 
             if not src.is_file():
                 raise Refused(
                     f"{src} is missing: copy the image's {shipped} into the models "
-                    "volume (docs/training-archipelago.md), or pass --weights"
+                    "volume (docs/release.md, Update), or pass --weights"
                 )
             if _sha256(src) != want:
                 raise Refused(
                     f"{src} is not this image's {shipped} (an older build's copy, or "
-                    f"weights of your own): copy the image's in, or pass --weights {src} "
-                    "to build from it"
+                    f"weights of your own): copy the image's in (docs/release.md, "
+                    f"Update), or pass --weights {src} to build from it"
                 )
         weights = os.path.abspath(src)
     batch = 2 if det.batch_cameras else 1
@@ -114,6 +114,45 @@ def _plan_from_settings(weights: Optional[str]) -> Plan:
     from app.config import load_settings
 
     return plan_for_config(load_settings().detector, weights, read_image_weights(IMAGE_WEIGHTS))
+
+
+def export(weights: str, out: Optional[str], **kw) -> str:
+    """Export ``weights`` to the engine ``out`` (default: beside the weights,
+    as Ultralytics names it) and return its path.
+
+    Ultralytics writes the engine beside the weights it loads, opening the
+    file only after the build, so a failure while writing it would truncate
+    an engine already there (the one a running service restarts with). The
+    export therefore runs on a copy of the weights in a directory next to
+    ``out`` and the result replaces ``out`` in one step, only once complete.
+    The directory ``out`` names is created if need be (a relative
+    ``models/x.engine`` the service resolves inside the models directory).
+    """
+    import shutil
+    import tempfile
+
+    from ultralytics import YOLO
+
+    if out is None:
+        out = str(Path(weights).with_suffix(".engine"))
+    out = os.path.abspath(out)
+    if not os.path.isfile(weights):
+        # A stock name Ultralytics downloads: there is no file to copy.
+        path = str(YOLO(weights).export(format="engine", device=0, **kw))
+        if os.path.abspath(path) != out:
+            os.makedirs(os.path.dirname(out), exist_ok=True)
+            shutil.move(path, out)
+        return out
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    stage = tempfile.mkdtemp(prefix=".export-", dir=os.path.dirname(out))
+    try:
+        staged = os.path.join(stage, os.path.basename(weights))
+        shutil.copyfile(weights, staged)
+        path = YOLO(staged).export(format="engine", device=0, **kw)
+        os.replace(str(path), out)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
+    return out
 
 
 def main() -> None:
@@ -157,24 +196,14 @@ def main() -> None:
         weights = args.weights or "models/yolo11n.pt"
         imgsz, batch, dynamic, out = args.imgsz, args.batch, args.dynamic, args.out
 
-    import shutil
-
-    from ultralytics import YOLO
-
-    model = YOLO(weights)
     try:
-        path = model.export(format="engine", half=args.half, imgsz=imgsz,
-                            workspace=args.workspace, device=0,
-                            batch=batch, dynamic=dynamic)
+        path = export(weights, out, half=args.half, imgsz=imgsz,
+                      workspace=args.workspace, batch=batch, dynamic=dynamic)
     except Exception as exc:
         print(f"TensorRT export failed: {exc}")
         print("Ensure this runs on the Jetson with TensorRT installed and CUDA available.")
         raise
-    if out and os.path.abspath(str(path)) != os.path.abspath(out):
-        shutil.move(str(path), out)
-        path = out
     print(f"exported engine: {path}")
-
 
 if __name__ == "__main__":
     main()

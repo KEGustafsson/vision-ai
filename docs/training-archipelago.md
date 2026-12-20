@@ -546,20 +546,25 @@ $C run --rm --no-deps -T vision-service sh -c \
     < archipelago-image.pt &&
 $C run --rm -e VISION_DETECTOR_MODEL=archipelago -e VISION_MODEL_ENGINE=archipelago.engine \
     vision-service python3 scripts/export_engine.py --for-config &&
-{ grep -q '^VISION_DETECTOR_MODEL=' .env &&
-    sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env ||
-    echo 'VISION_DETECTOR_MODEL=archipelago' >> .env; } &&
-{ grep -q '^VISION_MODEL_ENGINE=' .env &&
-    sed -i 's/^VISION_MODEL_ENGINE=.*/VISION_MODEL_ENGINE=archipelago.engine/' .env ||
-    echo 'VISION_MODEL_ENGINE=archipelago.engine' >> .env; } &&
+cp -p .env .env.part &&          # a copy that keeps .env's permissions
+{ grep -v -e '^VISION_DETECTOR_MODEL=' -e '^VISION_MODEL_ENGINE=' .env
+  echo 'VISION_DETECTOR_MODEL=archipelago'
+  echo 'VISION_MODEL_ENGINE=archipelago.engine'; } > .env.part &&
+mv .env.part .env &&
 $C up -d
 ```
 
+The model and its engine go into `.env` together: the new `.env` is written
+beside it and moved over it in one step, so an interruption leaves either the
+old pair or the new one, never archipelago with COCO's engine.
+
 (The jetson config's `detector.imgsz` is 640; a model trained at 768 runs fine
-at 640.) To replace the model later, copy the new `.pt` in, run the export
-again the same way, and run
-`docker compose -f docker-compose.jetson.yml restart vision-service`: `up -d`
-does not restart a container whose settings did not change.
+at 640.) To replace the model later, copy the new `.pt` in as above, build
+with `.env` as it now is, which already selects the model and its engine, and
+restart: `up -d` does not restart a container whose settings did not change.
+The build replaces the engine only once it is complete, so the running
+service keeps working if it fails:
+`$C run --rm vision-service python3 scripts/export_engine.py --for-config --weights models/archipelago.pt && $C restart vision-service`.
 
 **CPU** (release `deploy/docker-compose.cpu.yml`): the image ships
 `models/archipelago.pt` and `config/cpu.yaml` selects it, so the default needs

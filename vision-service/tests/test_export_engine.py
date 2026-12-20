@@ -166,3 +166,74 @@ def test_a_refusal_exits_non_zero_so_up_does_not_run():
     )
     assert r.returncode == 1
     assert "not building" in r.stderr
+
+
+class _FakeYOLO:
+    """Ultralytics as the export sees it: the engine is written beside the
+    weights it loads, the file opened (truncated) before the write that fails."""
+
+    fail = False
+
+    def __init__(self, weights):
+        self.weights = Path(weights)
+
+    def export(self, **kw):
+        f = self.weights.with_suffix(".engine")
+        with open(f, "wb") as fh:
+            if self.fail:
+                raise OSError("No space left on device")
+            fh.write(b"engine from " + self.weights.read_bytes())
+        return str(f)
+
+
+@pytest.fixture
+def fake_ultralytics(monkeypatch):
+    mod = type(sys)("ultralytics")
+    mod.YOLO = _FakeYOLO
+    monkeypatch.setitem(sys.modules, "ultralytics", mod)
+    monkeypatch.setattr(_FakeYOLO, "fail", False)
+    return _FakeYOLO
+
+
+def test_a_failed_write_leaves_the_engine_in_place(models, fake_ultralytics):
+    # The engine Ultralytics would write over is the one the service runs.
+    (models / "archipelago.pt").write_bytes(b"v12")
+    (models / "archipelago.engine").write_bytes(b"working engine")
+    fake_ultralytics.fail = True
+    with pytest.raises(OSError):
+        ee.export(str(models / "archipelago.pt"), str(models / "archipelago.engine"))
+    assert (models / "archipelago.engine").read_bytes() == b"working engine"
+    assert sorted(p.name for p in models.iterdir()) == ["archipelago.engine", "archipelago.pt"]
+
+
+def test_a_finished_export_replaces_the_engine(models, fake_ultralytics):
+    (models / "archipelago.pt").write_bytes(b"v12")
+    (models / "archipelago.engine").write_bytes(b"old engine")
+    out = ee.export(str(models / "archipelago.pt"), str(models / "archipelago.engine"))
+    assert out == str(models / "archipelago.engine")
+    assert (models / "archipelago.engine").read_bytes() == b"engine from v12"
+    assert sorted(p.name for p in models.iterdir()) == ["archipelago.engine", "archipelago.pt"]
+
+
+def test_without_out_the_engine_lands_beside_the_weights(models, fake_ultralytics):
+    (models / "yolo11n.pt").write_bytes(b"coco")
+    assert ee.export(str(models / "yolo11n.pt"), None) == str(models / "yolo11n.engine")
+    assert (models / "yolo11n.engine").read_bytes() == b"engine from coco"
+
+
+def test_a_relative_engine_path_not_built_yet_is_built_where_the_service_opens_it(
+    models, fake_ultralytics, tmp_path, monkeypatch
+):
+    # As in the image: run from the service directory, models/ beneath it,
+    # and a fresh per-release volume without the engine.
+    svc = tmp_path / "svc"
+    (svc / "models").mkdir(parents=True)
+    monkeypatch.setattr(config, "MODELS_DIR", svc / "models")
+    monkeypatch.chdir(svc)
+    (svc / "models" / "yolo11n.pt").write_bytes(b"coco")
+    p = ee.plan_for_config(_det(model_engine="models/custom.engine"), None, {})
+    ee.export(p.weights, p.engine)
+    assert config.resolve_model_file("models/custom.engine") == p.engine
+    assert Path(p.engine).read_bytes() == b"engine from coco"
+    # A second build finds and replaces the same file.
+    assert ee.plan_for_config(_det(model_engine="models/custom.engine"), None, {}) == p

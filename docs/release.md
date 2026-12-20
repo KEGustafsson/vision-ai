@@ -198,15 +198,33 @@ weights, the engine path it loads, its `imgsz`, and a batch 1-2 engine when
 weights the image ships for that model, and refuses, before `up -d` replaces
 the running container, when there are none (a model no image ships) or when
 the copy in the models volume is not the image's: a volume an earlier build
-of the same release created, or weights of your own. Then stage the weights
-you want as in the TensorRT steps of
-[training-archipelago.md](training-archipelago.md#use-it), or build from the
-volume's copy as it is by adding `--weights <path>` (the refusal names the
-path). `--dry-run` prints the plan without building.
+of the same release created, or weights of your own. Build from the volume's
+copy as it is by adding `--weights <path>` (the refusal names the path), or
+copy the image's in as below. `--dry-run` prints the plan without building.
+A finished build replaces the engine in one step; a failed one leaves it as
+it was.
 
 ```bash
 C="docker compose -f docker-compose.jetson.yml"
 $C pull &&
+  $C run --rm vision-service python3 scripts/export_engine.py --for-config &&
+  $C up -d
+```
+
+To build from the image's weights after a refusal, take the file the refusal
+names out of the image under another name, copy it into the volume, and
+build again. `.env` is not changed, so the model and engine path it selects
+stay as they are (use your release's version):
+
+```bash
+W=archipelago.pt                                # the file the refusal names
+I=ghcr.io/kegustafsson/vision-ai:0.2.0-jetson
+C="docker compose -f docker-compose.jetson.yml"
+docker pull "$I" &&
+  docker run --rm --entrypoint cat "$I" "/opt/vision-service/models/$W" > "$W.image.part" &&
+  mv "$W.image.part" "$W.image" &&
+  $C run --rm --no-deps -T vision-service sh -c \
+      "cat > models/$W.part && mv -f models/$W.part models/$W" < "$W.image" &&
   $C run --rm vision-service python3 scripts/export_engine.py --for-config &&
   $C up -d
 ```
