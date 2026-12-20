@@ -180,11 +180,15 @@ COPY --from=export /export/yolo11n_ds.onnx ./deepstream-default/yolo11n_ds.onnx
 # image's and an update may replace it (sync_model in
 # scripts/deepstream_entrypoint.sh). Without the record, an update reaching a
 # volume before this image's own first start would keep the copy as the
-# operator's.
+# operator's. The record also lists every model an earlier release shipped
+# (deepstream/<model>.released, committed), so an update recognises those too.
 RUN for f in deepstream/archipelago*.onnx; do \
         [ -e "$f" ] || continue; \
-        sha256sum "$f" | cut -d' ' -f1 > "deepstream/.$(basename "$f").shipped"; \
+        { grep -sxE '[0-9a-f]{64}' "$f.released" || true; \
+          sha256sum "$f" | cut -d' ' -f1; } \
+            | sort -u > "deepstream/.$(basename "$f").shipped"; \
     done \
+    && rm -f deepstream/*.released \
     && cp -R deepstream deepstream-image \
     && cat /proc/sys/kernel/random/uuid > deepstream-image/.image-id
 

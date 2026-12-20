@@ -44,7 +44,9 @@ The DeepStream and CPU images run the archipelago model by default; the
 TensorRT image stays on COCO, since its engine is built on the board. The
 archipelago model needs Signal K plugin 0.2.0 or newer (see [Update](#update)). For the stock COCO
 model, set `VISION_DETECTOR_MODEL=coco` in `.env` (on CPU also
-`VISION_MODEL_PT=yolo11n.pt`). To run your own model, or v12's 640 export on a
+`VISION_MODEL_PT=yolo11n.pt`; on TensorRT, if you set
+`VISION_MODEL_ENGINE=archipelago.engine`, remove that line or set it to
+`yolo11n.engine`). To run your own model, or v12's 640 export on a
 Xavier, see [training-archipelago.md](training-archipelago.md#use-it).
 
 Run the image whose version matches the Signal K plugin. Both sides use the
@@ -81,6 +83,7 @@ with `$` written as `$$`, `"` as `\"` and `\` as `\\`. The plugin's setup
 guide writes the file this way for you.
 
 ```bash
+docker compose -f docker-compose.deepstream.yml pull
 docker compose -f docker-compose.deepstream.yml up -d
 ```
 
@@ -160,8 +163,13 @@ pulls the new image and replaces the container:
 ```bash
 cd ~/vision-ai
 curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
+docker compose -f docker-compose.deepstream.yml pull
 docker compose -f docker-compose.deepstream.yml up -d
 ```
+
+`pull` fetches the release's images even when an image with the same tag is
+already on the machine (`up -d` alone would run that one), for example from a
+withdrawn build that was later published again under the same version.
 
 On DeepStream the container notices that the image changed and, on its first
 start, copies the new image's ONNX, pgie configs and labels into its volume

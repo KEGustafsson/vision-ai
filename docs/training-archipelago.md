@@ -373,7 +373,9 @@ An image update refreshes the volume from the image, but keeps an
 the sha256 of every `archipelago.onnx` an image has installed there (each
 image brings a record of its own, so a volume Docker fills starts with one), and a
 refresh replaces the volume's copy only if it is missing, identical to the
-image's, or listed there. Any other file there (your own training, the
+image's, or listed there or in the image's record, which lists every model a
+release has shipped (`vision-service/deepstream/archipelago.onnx.released`:
+committing a new model means adding its hash there). Any other file there (your own training, the
 640 export on a Xavier, or a model copied in before the images shipped one)
 stays; its engine is removed and rebuilt from it on the next start. The
 container logs `kept your archipelago.onnx` when it does this. The image's own
@@ -522,13 +524,16 @@ the export will read with
 If `archipelago.pt` is missing there, or is an older copy of yours, take the
 image's own out under another name (so a weights file of yours in this folder
 is left alone; use your release's version):
-`docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago-image.pt`.
+`docker pull ghcr.io/kegustafsson/vision-ai:0.2.0-jetson && docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago-image.pt.part && mv archipelago-image.pt.part archipelago-image.pt`
+(the `pull` makes sure it is the release's image, not an older copy of that
+tag on the machine; the file only appears once the copy succeeded).
 Then copy it in with the `cp` step below, as
 `archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt`,
 as written there. For your own weights, put their file in place of
 `archipelago-image.pt`. Skip the `cp` when the volume already has the right one.
 
 ```bash
+docker compose -f docker-compose.jetson.yml pull                    # the release's image, not a cached one
 docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
 docker compose -f docker-compose.jetson.yml cp \
   archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt   # see above

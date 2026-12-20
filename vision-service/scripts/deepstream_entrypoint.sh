@@ -46,6 +46,10 @@ dest=$ds_dir/yolo11n_ds.onnx
 # model whose hash is listed, and the next refresh, with whatever image, still
 # treats it as an image's rather than the operator's. The image also ships its
 # own record in deepstream/, so a volume Docker fills from it starts with one.
+# That record lists every model a release has shipped, not just the image's
+# own, and is consulted as well as the volume's: a copy identical to an
+# image's whose listing in the volume failed is still recognised by the next
+# image, rather than kept for good as the operator's.
 #
 # Installing it is the one part of a refresh that may fail without stopping the
 # start: the selected model may be another (COCO), which must not be kept from
@@ -78,10 +82,11 @@ sync_model() {
             # Already the image's: only make sure it is listed as one.
             grep -qx "$new" "$shipped" 2>/dev/null || list_shipped ||
                 echo "deepstream-entrypoint: cannot list $name in" \
-                     ".$name.shipped; a later image will take it for yours" >&2
+                     ".$name.shipped (tried again next start)" >&2
             return 0
         fi
-        if ! grep -qx "$cur" "$shipped" 2>/dev/null; then
+        if ! grep -qx "$cur" "$shipped" 2>/dev/null &&
+           ! grep -qx "$cur" "$image_dir/.$name.shipped" 2>/dev/null; then
             [ -n "$refreshed" ] && echo "deepstream-entrypoint: kept your $name" \
                  "(not one an image shipped); the image's copy is $src"
             return 0

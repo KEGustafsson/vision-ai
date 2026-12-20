@@ -289,6 +289,68 @@ def test_the_image_ships_a_record_of_its_model(dockerfile):
     assert record < text.index("cp -R deepstream deepstream-image")
 
 
+def test_the_release_history_lists_the_committed_model():
+    # A model committed without its hash in the history would, once a later
+    # release replaces it, be kept on volumes that failed to record it.
+    root = SCRIPT.parent.parent / "deepstream"
+    listed = [ln for ln in (root / "archipelago.onnx.released").read_text().splitlines()
+              if ln and not ln.startswith("#")]
+    digest = hashlib.sha256((root / "archipelago.onnx").read_bytes()).hexdigest()
+    assert digest in listed, f"add {digest} to deepstream/archipelago.onnx.released"
+    assert all(len(h) == 64 and set(h) <= set("0123456789abcdef") for h in listed)
+
+
+@pytest.mark.parametrize("dockerfile", ["Dockerfile.deepstream", "Dockerfile.deepstream.xavier"])
+def test_the_images_record_carries_the_release_history(dockerfile):
+    text = (SCRIPT.parent.parent / dockerfile).read_text()
+    run = text[text.rindex("RUN ", 0, text.index(".shipped\"")) : text.index("deepstream-image/.image-id")]
+    assert '"$f.released"' in run  # merged into the record
+    assert "rm -f deepstream/*.released" in run  # but not itself in the image
+    assert run.index("rm -f deepstream/*.released") < run.index("cp -R deepstream deepstream-image")
+
+
+def test_a_model_whose_listing_failed_is_still_recognised_by_the_next_image(tmp_path):
+    # A volume's copy identical to image 1's, which could not be listed in the
+    # volume. Image 2's record lists every released model, so image 2 still
+    # replaces it rather than keeping it as the operator's.
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    (t["vol"] / "archipelago.onnx").write_text("v12\n")  # no record beside it
+    mv = shutil.which("mv")
+    r = _sync_with(
+        t,
+        tmp_path,
+        mv=(
+            "for a; do last=$a; done\n"
+            f'case "$last" in */{SHIPPED}) exit 1;; esac\n'
+            f'exec {mv} "$@"'
+        ),
+    )
+    assert r.returncode == 0, r.stderr
+    assert "cannot list archipelago.onnx" in r.stderr
+    assert "started stale=[]" in r.stdout  # it is the image's model: it runs
+    assert not (t["vol"] / SHIPPED).exists()
+    (t["image"] / ".image-id").write_text("image-2\n")
+    _ship(t, "v13\n")
+    history = [hashlib.sha256(m).hexdigest() for m in (b"v12\n", b"v13\n")]
+    (t["image"] / SHIPPED).write_text("\n".join(sorted(history)) + "\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "v13\n"
+    assert "kept your" not in r.stdout
+
+
+def test_a_model_no_release_shipped_is_kept_whatever_the_images_record(tmp_path):
+    t = _tree(tmp_path, image_id="image-1")
+    _ship(t, "v12\n")
+    (t["vol"] / "archipelago.onnx").write_text("their 640 export\n")
+    (t["image"] / SHIPPED).write_text(hashlib.sha256(b"v12\n").hexdigest() + "\n")
+    r = _run(t, sync=True)
+    assert r.returncode == 0, r.stderr
+    assert (t["vol"] / "archipelago.onnx").read_text() == "their 640 export\n"
+    assert "kept your archipelago.onnx" in r.stdout
+
+
 def _sync_with(t: dict, tmp_path: Path, **tools: str) -> subprocess.CompletedProcess:
     """A refresh (VISION_DS_SYNC_FROM_IMAGE=1) with stand-in commands on PATH."""
     shims = tmp_path / "sync-shims"
