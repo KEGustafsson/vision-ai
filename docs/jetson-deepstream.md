@@ -818,12 +818,15 @@ together. Pick it in one of two places:
   container was created with). A value exported in your shell overrides
   `.env`, so name the model on the command too:
   `VISION_DETECTOR_MODEL=coco docker compose -f <file> up -d`.
-- **`detector.model`** in `config/deepstream.yaml`: first make sure nothing
-  overrides it. Remove the `VISION_DETECTOR_MODEL` line from `.env` (the
-  archipelago 640 steps above add one), `unset VISION_DETECTOR_MODEL` in your
-  shell, and run `docker compose -f <file> up -d` once to recreate the
-  container without it. After that, a YAML change needs only
-  `docker compose -f <file> restart vision-service`.
+- **`detector.model`** in `config/deepstream.yaml`: on a source build that is
+  the checkout's file; on a release install it is the image's own until you
+  copy the config folder out and enable its mount, as in
+  [release.md](release.md#calibrate) (without that, editing changes nothing).
+  Then make sure nothing overrides it: remove the `VISION_DETECTOR_MODEL` line
+  from `.env` (the archipelago 640 steps add one), `unset
+  VISION_DETECTOR_MODEL` in your shell, and run `docker compose -f <file> up -d`
+  once to recreate the container without it. After that, a YAML change needs
+  only `docker compose -f <file> restart vision-service`.
 
 | `detector.model` | nvinfer config | classes |
 |---|---|---|
@@ -853,8 +856,16 @@ on the overlay. **Upgrade the plugin before the container.** For the stock COCO
 model, set `VISION_DETECTOR_MODEL=coco` in `.env` and run
 `VISION_DETECTOR_MODEL=coco docker compose -f <file> up -d`. The COCO ONNX is
 built at 768, so if you had set `detector.imgsz: 640` for the archipelago 640
-file, set it back to 768 first (the rollback above shows how), or the tracker
-runs at 640 against a 768 model. To run your own archipelago export,
+file, set it back to 768 first, or the tracker runs at 640 against a 768
+model. With `Y` the `deepstream.yaml` in use
+(`vision-service/config/deepstream.yaml` on a source build, the mounted
+`config/deepstream.yaml` on a release install):
+
+```bash
+sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' "$Y" &&
+  grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' "$Y"
+```
+ To run your own archipelago export,
 or the Xavier's 640 file, put it in place of `archipelago.onnx` as in
 [training-archipelago.md](training-archipelago.md#use-it); on a release install
 an image update keeps that copy.

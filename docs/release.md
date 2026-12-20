@@ -254,7 +254,10 @@ older image run from a 0.2.0 compose file gets the model variables as empty
 values, which older releases reject, and the service does not start.
 
 With a calibration folder mounted, first set `model: coco` in it (on CPU also
-`model_pt: yolo11n.pt`, on TensorRT also `model_engine: yolo11n.engine`).
+`model_pt: yolo11n.pt`, on TensorRT also `model_engine: yolo11n.engine`). On a
+Xavier that ran v12's 640 file, also set `imgsz` back to 768 in
+`config/deepstream.yaml`: the older release's COCO model is built at 768, and
+`imgsz` sets the tracker's size too.
 Releases older than 0.2.0 do not know `archipelago`, and the whole service
 refuses to start with it selected. Uncomment the folder's mount in the older
 compose file too.
@@ -272,7 +275,8 @@ installed, which the older release does not use, as long as it is the image's
 and not a model of your own:
 
 ```bash
-docker compose -f docker-compose.deepstream.yml run --rm --no-deps --entrypoint sh vision-service -c \
+C="docker compose -f docker-compose.deepstream.yml"   # on a Xavier: docker-compose.deepstream-xavier.yml
+$C run --rm --no-deps --entrypoint sh vision-service -c \
   'rm -f /opt/vision-service/deepstream/archipelago.onnx /opt/vision-service/deepstream/archipelago.onnx_b*'
 ```
 
