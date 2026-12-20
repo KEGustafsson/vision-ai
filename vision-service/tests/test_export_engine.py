@@ -237,3 +237,54 @@ def test_a_relative_engine_path_not_built_yet_is_built_where_the_service_opens_i
     assert Path(p.engine).read_bytes() == b"engine from coco"
     # A second build finds and replaces the same file.
     assert ee.plan_for_config(_det(model_engine="models/custom.engine"), None, {}) == p
+
+
+class _FakeDownloadingYOLO(_FakeYOLO):
+    """A stock name that is not on disk: downloaded to the path given, the
+    engine written somewhere else (another filesystem, say)."""
+
+    elsewhere = None
+
+    def __init__(self, weights):
+        super().__init__(weights)
+        if not self.weights.exists():
+            self.weights.write_bytes(b"downloaded")
+
+    def export(self, **kw):
+        f = self.elsewhere / self.weights.with_suffix(".engine").name
+        f.write_bytes(b"engine from " + self.weights.read_bytes())
+        return str(f)
+
+
+def test_a_downloaded_export_replaces_the_engine_only_once_beside_it(
+    models, fake_ultralytics, tmp_path, monkeypatch
+):
+    import shutil
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.setattr(_FakeDownloadingYOLO, "elsewhere", elsewhere)
+    monkeypatch.setattr(sys.modules["ultralytics"], "YOLO", _FakeDownloadingYOLO)
+    (models / "yolo11n.engine").write_bytes(b"working engine")
+    weights, out = str(models / "yolo11n.pt"), str(models / "yolo11n.engine")
+
+    # A move across filesystems copies, truncating its destination first; a
+    # failed copy must not reach the engine the service restarts with.
+    real_move = shutil.move
+
+    def failing_move(src, dst):
+        open(dst, "wb").close()
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(shutil, "move", failing_move)
+    with pytest.raises(OSError):
+        ee.export(weights, out)
+    assert (models / "yolo11n.engine").read_bytes() == b"working engine"
+    assert sorted(p.name for p in models.iterdir()) == ["yolo11n.engine"]
+
+    monkeypatch.setattr(shutil, "move", real_move)
+    assert ee.export(weights, out) == out
+    assert (models / "yolo11n.engine").read_bytes() == b"engine from downloaded"
+    # The download stays where the weights were named, as it did before.
+    assert (models / "yolo11n.pt").read_bytes() == b"downloaded"
+    assert sorted(p.name for p in models.iterdir()) == ["yolo11n.engine", "yolo11n.pt"]

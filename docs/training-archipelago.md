@@ -534,15 +534,27 @@ export, which refuses weights that are not the image's otherwise. Leave out the
 copy step when the volume already holds the file you want; the source build
 needs none.
 
-Each step runs only if the one before it succeeded. The export runs with the
+Each step runs only if the one before it succeeded. A different
+`archipelago.pt` the volume held is kept beside it as
+`models/archipelago.pt.before-<UTC time>` (the copy stops if it cannot be
+kept), in this release's volume; copy it out with
+`$C run --rm --no-deps -T vision-service cat models/<that name> > <that name>`
+to keep it past this release. The export runs with the
 selection passed to it, and `.env` changes only once the engine is built, so a
 refusal or a failed build leaves the running service and `.env` as they were:
 
 ```bash
 C="docker compose -f docker-compose.jetson.yml"
 $C pull &&                     # the release's image, not a cached one
-$C run --rm --no-deps -T vision-service sh -c \
-    'cat > models/archipelago.pt.part && mv -f models/archipelago.pt.part models/archipelago.pt' \
+$C run --rm --no-deps -T -e W=archipelago.pt vision-service sh -c 'set -e
+    cat > "models/$W.part"
+    if [ -e "models/$W" ] && ! cmp -s "models/$W.part" "models/$W"; then
+      b="models/$W.before-$(date -u +%Y%m%dT%H%M%SZ)"
+      [ ! -e "$b" ]
+      cp -p "models/$W" "$b"
+      echo "kept the earlier $W as $b"
+    fi
+    mv -f "models/$W.part" "models/$W"' \
     < archipelago-image.pt &&
 $C run --rm -e VISION_DETECTOR_MODEL=archipelago -e VISION_MODEL_ENGINE=archipelago.engine \
     vision-service python3 scripts/export_engine.py --for-config &&

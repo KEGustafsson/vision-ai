@@ -124,7 +124,8 @@ def export(weights: str, out: Optional[str], **kw) -> str:
     file only after the build, so a failure while writing it would truncate
     an engine already there (the one a running service restarts with). The
     export therefore runs on a copy of the weights in a directory next to
-    ``out`` and the result replaces ``out`` in one step, only once complete.
+    ``out`` and the result replaces ``out`` in one step, only once complete;
+    weights that are not there (a stock name) are downloaded into it.
     The directory ``out`` names is created if need be (a relative
     ``models/x.engine`` the service resolves inside the models directory).
     """
@@ -136,20 +137,29 @@ def export(weights: str, out: Optional[str], **kw) -> str:
     if out is None:
         out = str(Path(weights).with_suffix(".engine"))
     out = os.path.abspath(out)
-    if not os.path.isfile(weights):
-        # A stock name Ultralytics downloads: there is no file to copy.
-        path = str(YOLO(weights).export(format="engine", device=0, **kw))
-        if os.path.abspath(path) != out:
-            os.makedirs(os.path.dirname(out), exist_ok=True)
-            shutil.move(path, out)
-        return out
     os.makedirs(os.path.dirname(out), exist_ok=True)
     stage = tempfile.mkdtemp(prefix=".export-", dir=os.path.dirname(out))
     try:
         staged = os.path.join(stage, os.path.basename(weights))
-        shutil.copyfile(weights, staged)
-        path = YOLO(staged).export(format="engine", device=0, **kw)
-        os.replace(str(path), out)
+        had_weights = os.path.isfile(weights)
+        if had_weights:
+            shutil.copyfile(weights, staged)
+        else:
+            # A stock name: Ultralytics downloads it to the path it is given.
+            print(f"export_engine: {weights} not found; Ultralytics fetches "
+                  f"{os.path.basename(weights)}")
+        path = str(YOLO(staged).export(format="engine", device=0, **kw))
+        if os.path.dirname(os.path.abspath(path)) != stage:
+            # Wherever it was written, bring it beside ``out`` first (a move
+            # across filesystems is a copy), then replace ``out`` in one step.
+            moved = os.path.join(stage, "engine")
+            shutil.move(path, moved)
+            path = moved
+        os.replace(path, out)
+        if not had_weights and os.path.isfile(staged):
+            # Keep the download where the weights were named, as before.
+            os.makedirs(os.path.dirname(os.path.abspath(weights)), exist_ok=True)
+            shutil.move(staged, weights)
     finally:
         shutil.rmtree(stage, ignore_errors=True)
     return out

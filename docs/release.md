@@ -214,7 +214,12 @@ $C pull &&
 To build from the image's weights after a refusal, take the file the refusal
 names out of the image under another name, copy it into the volume, and
 build again. `.env` is not changed, so the model and engine path it selects
-stay as they are (use your release's version):
+stay as they are (use your release's version). A different file the volume
+held, weights of your own for example, is kept beside it as
+`models/<name>.before-<UTC time>`, and the copy stops if it cannot be kept;
+it stays in this release's `models` volume, so to keep it past this release,
+copy it out with
+`$C run --rm --no-deps -T vision-service cat models/<that name> > <that name>`.
 
 ```bash
 W=archipelago.pt                                # the file the refusal names
@@ -223,8 +228,15 @@ C="docker compose -f docker-compose.jetson.yml"
 docker pull "$I" &&
   docker run --rm --entrypoint cat "$I" "/opt/vision-service/models/$W" > "$W.image.part" &&
   mv "$W.image.part" "$W.image" &&
-  $C run --rm --no-deps -T vision-service sh -c \
-      "cat > models/$W.part && mv -f models/$W.part models/$W" < "$W.image" &&
+  $C run --rm --no-deps -T -e W="$W" vision-service sh -c 'set -e
+      cat > "models/$W.part"
+      if [ -e "models/$W" ] && ! cmp -s "models/$W.part" "models/$W"; then
+        b="models/$W.before-$(date -u +%Y%m%dT%H%M%SZ)"
+        [ ! -e "$b" ]
+        cp -p "models/$W" "$b"
+        echo "kept the earlier $W as $b"
+      fi
+      mv -f "models/$W.part" "models/$W"' < "$W.image" &&
   $C run --rm vision-service python3 scripts/export_engine.py --for-config &&
   $C up -d
 ```
