@@ -200,7 +200,10 @@ the running container, when there are none (a model no image ships) or when
 the copy in the models volume is not the image's: a volume an earlier build
 of the same release created, or weights of your own. Build from the volume's
 copy as it is by adding `--weights <path>` (the refusal names the path), or
-copy the image's in as below. `--dry-run` prints the plan without building.
+copy the image's in as below. If your engine was built from weights of your
+own, copy them into the new volume and add `--weights models/<their file>`:
+without it the engine is built from the image's weights for the model, not
+yours. `--dry-run` prints the plan without building.
 A finished build replaces the engine in one step; a failed one leaves it as
 it was.
 
