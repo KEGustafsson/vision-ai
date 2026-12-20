@@ -162,12 +162,22 @@ checkout need one), change it to the new version, or delete it when you have
 switched to a release's compose file. It overrides the version a release's
 compose file is pinned to, so `up` would otherwise start the old image again.
 
-Then download the compose file of the new release and start it again. Docker
-pulls the new image and replaces the container:
+Then download the compose file of the new release:
 
 ```bash
 cd ~/vision-ai
 curl -fsSLO https://github.com/KEGustafsson/vision-ai/releases/download/v0.2.0/docker-compose.deepstream.yml
+```
+
+It replaces your edited one, with its mounts commented out again. If you had
+uncommented the `./config` calibration mount (or, on CPU, the `volumes:` line
+and the `./archipelago.pt` mount), uncomment them again **now, before you
+start it**: otherwise the image's default calibration runs, and bearings and
+ranges are wrong without any error.
+
+Then pull the new image and start it. Docker replaces the container:
+
+```bash
 docker compose -f docker-compose.deepstream.yml pull &&
   docker compose -f docker-compose.deepstream.yml up -d
 ```
@@ -177,23 +187,31 @@ already on the machine (`up -d` alone would run that one), for example from a
 withdrawn build that was later published again under the same version. If it
 fails, `up -d` does not run, so the old image is not started in its place.
 
-The downloaded file replaces your edited one, with its mounts commented out
-again. If you had uncommented the `./config` calibration mount (or, on CPU,
-the `volumes:` line and the `./archipelago.pt` mount), uncomment them again
-before `up -d`: otherwise the image's default calibration runs, and bearings
-and ranges are wrong without any error.
-
 On the TensorRT variant (`docker-compose.jetson.yml`), build the engine
 between `pull` and `up -d`: its `models` volume is named per release
 (`vision-ai-models-0.2.0`, …), so a new release starts without one rather
 than with one built for an older TensorRT, and the service loads its detector
-only when it starts:
+only when it starts. Build the engine the service will open: the block below
+asks the new image which model, engine file and size your `.env` and mounted
+config select, prints them, and builds that engine. For `coco` it builds from
+the image's `yolo11n.pt`. For `archipelago` it builds from the `archipelago.pt`
+the new volume was filled with, which is the image's: to run weights of your
+own, copy them into the new volume first, as in
+[training-archipelago.md](training-archipelago.md#use-it). Any other model
+stops the block before `up -d`; build its engine as that model's guide says.
 
 ```bash
 C="docker compose -f docker-compose.jetson.yml"
 $C pull &&
+  S=$($C run --rm -T --no-deps vision-service python3 -c 'from app.config import load_settings as s, resolve_model_file as r; d = s().detector; print(d.model, r(d.model_engine), d.imgsz)') &&
+  set -- $S && echo "model $1, engine $2, imgsz $3" &&
+  case "$1" in
+    coco) W=models/yolo11n.pt ;;
+    archipelago) W=models/archipelago.pt ;;
+    *) echo "build the $1 engine by hand, then run: $C up -d"; false ;;
+  esac &&
   $C run --rm vision-service \
-    python3 scripts/export_engine.py --weights models/yolo11n.pt --imgsz 640 &&
+    python3 scripts/export_engine.py --weights "$W" --imgsz "$3" --out "$2" &&
   $C up -d
 ```
 
