@@ -286,7 +286,10 @@ GPU as `coco`. Its ONNX is in git history at commit `9812f57`
 
 1. Set `VISION_DETECTOR_MODEL=coco` in `.env` (in place of the `archipelago`
    line). Removing the line is not enough: archipelago is the default.
-2. Re-comment the `./config` mount line, or set `imgsz` back to 768.
+2. Set `imgsz` back to 768 in `config/deepstream.yaml`
+   (`sed -i 's/^  imgsz: 640$/  imgsz: 768/' config/deepstream.yaml`). Keep the
+   `./config` mount if you have calibrated the cameras in that folder:
+   re-commenting it drops that calibration too.
 3. Run `$C up -d`.
 
 If the coco model's 768 engine is still in the volume, it starts in seconds;

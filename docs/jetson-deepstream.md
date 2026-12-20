@@ -510,9 +510,19 @@ $C up -d     # the first start builds the 640 engine (minutes)
 ```
 
 Git then shows both files as changed. To go back to the committed 768 model,
-stop the service, run
-`git checkout -- vision-service/deepstream/archipelago.onnx vision-service/config/deepstream.yaml`,
-remove the engine as above, and start it again. A **release install**
+restore only the ONNX and set `imgsz` back: `deepstream.yaml` also holds your
+camera calibration, which a checkout of the whole file would throw away.
+
+```bash
+$C stop vision-service
+git checkout -- vision-service/deepstream/archipelago.onnx
+rm -f vision-service/deepstream/archipelago.onnx_b*.engine
+sed -i 's/^  imgsz: 640$/  imgsz: 768/' vision-service/config/deepstream.yaml
+grep -n '^  imgsz:' vision-service/config/deepstream.yaml   # expect: imgsz: 768
+$C up -d     # the first start builds the 768 engine (minutes)
+```
+
+A **release install**
 (`deploy/docker-compose.deepstream-xavier.yml`) keeps the model in a named
 volume instead; its steps are in
 [v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
