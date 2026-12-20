@@ -510,47 +510,54 @@ an older image for calibration still says `detector.model: coco`: set
 `detector.model: archipelago` there, or set it in `.env`.
 
 **TensorRT** (`jetson`): this backend stays on `coco` by default. To run
-archipelago, build its engine from `models/archipelago.pt` and select both in
-`.env`. The image ships v12's `archipelago.pt`, so the release
+archipelago, build its engine with `export_engine.py --for-config`, then
+select it and its engine in `.env`. `--for-config` builds the engine the
+config selects (its path, `detector.imgsz`, and a batch 1-2 engine when
+`batch_cameras` is on) from the selected model's weights, and prints what it
+builds. The image ships v12's `archipelago.pt`, so the release
 `deploy/docker-compose.jetson.yml`'s `models` volume starts with it, and the
 source build bind-mounts `vision-service/models/`, which holds it in a clone.
-Only for your own weights, copy them into the `models` volume first (that
-volume is per release, so copy them again after an update); the source build
-needs no `cp`.
 
 Docker fills that volume from the image only when the volume is created. A
 volume an earlier build of the same release created (the withdrawn first
-0.2.0 images did not carry `archipelago.pt`) keeps what it had. Check what
-the export will read with
-`docker compose -f docker-compose.jetson.yml run --rm vision-service ls -l models/`.
-If `archipelago.pt` is missing there, or is an older copy of yours, take the
-image's own out under another name (so a weights file of yours in this folder
+0.2.0 images did not carry `archipelago.pt`) keeps what it had, and
+`--for-config` refuses a copy that is not the image's. To put the image's own
+in, take it out under another name (so a weights file of yours in this folder
 is left alone; use your release's version):
 `docker pull ghcr.io/kegustafsson/vision-ai:0.2.0-jetson && docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago-image.pt.part && mv archipelago-image.pt.part archipelago-image.pt`
 (the `pull` makes sure it is the release's image, not an older copy of that
-tag on the machine; the file only appears once the copy succeeded).
-Then copy it in with the `cp` step below, as
-`archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt`,
-as written there. For your own weights, put their file in place of
-`archipelago-image.pt`. Skip the `cp` when the volume already has the right one.
+tag on the machine; the file only appears once the copy succeeded), and copy
+it in with the second step below. For weights of your own, copy their file in
+the same way in place of `archipelago-image.pt` (again after each update: the
+volume is per release), and add `--weights models/archipelago.pt` to the
+export, which refuses weights that are not the image's otherwise. Leave out the
+copy step when the volume already holds the file you want; the source build
+needs none.
 
-Each step runs only if the one before it succeeded. Leave out the `cp` line
-when the volume already has the right file.
+Each step runs only if the one before it succeeded. The export runs with the
+selection passed to it, and `.env` changes only once the engine is built, so a
+refusal or a failed build leaves the running service and `.env` as they were:
 
 ```bash
 C="docker compose -f docker-compose.jetson.yml"
 $C pull &&                     # the release's image, not a cached one
-$C create vision-service &&
-$C cp archipelago-image.pt vision-service:/opt/vision-service/models/archipelago.pt &&
-$C run --rm vision-service python3 scripts/export_engine.py \
-    --weights models/archipelago.pt --imgsz 640 --out models/archipelago.engine &&
-printf 'VISION_DETECTOR_MODEL=archipelago\nVISION_MODEL_ENGINE=archipelago.engine\n' >> .env &&
+$C run --rm --no-deps -T vision-service sh -c \
+    'cat > models/archipelago.pt.part && mv -f models/archipelago.pt.part models/archipelago.pt' \
+    < archipelago-image.pt &&
+$C run --rm -e VISION_DETECTOR_MODEL=archipelago -e VISION_MODEL_ENGINE=archipelago.engine \
+    vision-service python3 scripts/export_engine.py --for-config &&
+{ grep -q '^VISION_DETECTOR_MODEL=' .env &&
+    sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env ||
+    echo 'VISION_DETECTOR_MODEL=archipelago' >> .env; } &&
+{ grep -q '^VISION_MODEL_ENGINE=' .env &&
+    sed -i 's/^VISION_MODEL_ENGINE=.*/VISION_MODEL_ENGINE=archipelago.engine/' .env ||
+    echo 'VISION_MODEL_ENGINE=archipelago.engine' >> .env; } &&
 $C up -d
 ```
 
-(`--imgsz 640` is `detector.imgsz` in the jetson config; a model trained at 768
-runs fine at 640.) To replace the model later, copy the new `.pt` in, build its
-engine again the same way, and run
+(The jetson config's `detector.imgsz` is 640; a model trained at 768 runs fine
+at 640.) To replace the model later, copy the new `.pt` in, run the export
+again the same way, and run
 `docker compose -f docker-compose.jetson.yml restart vision-service`: `up -d`
 does not restart a container whose settings did not change.
 

@@ -50,6 +50,10 @@ COPY app ./app
 COPY config ./config
 COPY scripts ./scripts
 COPY models ./models
+# What the image ships in models/, recorded outside it: the models volume hides
+# the image's models/ once it exists, and export_engine.py --for-config builds
+# only from the image's own weights unless told otherwise.
+RUN find models -maxdepth 1 -name '*.pt' -exec sha256sum {} + > image-weights.sha256
 
 ENV VISION_MODE=jetson \
     VISION_PORT=7000 \
