@@ -192,26 +192,30 @@ between `pull` and `up -d`: its `models` volume is named per release
 (`vision-ai-models-0.2.0`, …), so a new release starts without one rather
 than with one built for an older TensorRT, and the service loads its detector
 only when it starts. Build the engine the service will open: the block below
-asks the new image which model, engine file and size your `.env` and mounted
-config select, prints them, and builds that engine. For `coco` it builds from
-the image's `yolo11n.pt`. For `archipelago` it builds from the `archipelago.pt`
-the new volume was filled with, which is the image's: to run weights of your
-own, copy them into the new volume first, as in
-[training-archipelago.md](training-archipelago.md#use-it). Any other model
-stops the block before `up -d`; build its engine as that model's guide says.
+asks the new image which model, engine file, size and batching your `.env` and
+mounted config select, and prints them. For the stock COCO engine
+(`coco` with `yolo11n.engine`) it builds that engine from the image's
+`yolo11n.pt`, as a batch 1-2 engine when `batch_cameras` is on. Anything else
+(archipelago, or an engine of your own) it leaves to you and stops before
+`up -d`, so the running container is not replaced by one with no engine. For
+archipelago, build its engine with the TensorRT steps in
+[training-archipelago.md](training-archipelago.md#use-it): they check which
+`archipelago.pt` the new volume holds and copy in the one you want (leave out
+their `printf` line, since `.env` already selects archipelago). Then run
+`$C up -d`.
 
 ```bash
 C="docker compose -f docker-compose.jetson.yml"
 $C pull &&
-  S=$($C run --rm -T --no-deps vision-service python3 -c 'from app.config import load_settings as s, resolve_model_file as r; d = s().detector; print(d.model, r(d.model_engine), d.imgsz)') &&
-  set -- $S && echo "model $1, engine $2, imgsz $3" &&
-  case "$1" in
-    coco) W=models/yolo11n.pt ;;
-    archipelago) W=models/archipelago.pt ;;
-    *) echo "build the $1 engine by hand, then run: $C up -d"; false ;;
+  S=$($C run --rm -T --no-deps vision-service python3 -c 'import shlex; from app.config import load_settings as s, resolve_model_file as r; d = s().detector; print(" ".join("%s=%s" % (k, shlex.quote(str(v))) for k, v in (("M", d.model), ("Z", d.imgsz), ("B", d.batch_cameras), ("E", r(d.model_engine)))))') &&
+  eval "$S" && echo "model $M, engine $E, imgsz $Z, batch_cameras $B" &&
+  case "$M:$E" in
+    coco:/opt/vision-service/models/yolo11n.engine) ;;
+    *) echo "build this engine yourself (see above), then run: $C up -d"; false ;;
   esac &&
+  case "$B" in True) X="--batch 2 --dynamic" ;; *) X="" ;; esac &&
   $C run --rm vision-service \
-    python3 scripts/export_engine.py --weights "$W" --imgsz "$3" --out "$2" &&
+    python3 scripts/export_engine.py --weights models/yolo11n.pt --imgsz "$Z" $X --out "$E" &&
   $C up -d
 ```
 
