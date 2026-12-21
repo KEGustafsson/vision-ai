@@ -60,8 +60,8 @@
     }),
     up: (file, slow) => ({
       t: 'Start the container',
-      cmd: `docker compose -f ${file} up -d`,
-      d: 'It starts again by itself after every reboot.',
+      cmd: `docker compose -f ${file} pull &&\n  docker compose -f ${file} up -d`,
+      d: '<code>pull</code> fetches this release\'s image even if one with the same tag is already here. It starts again by itself after every reboot.',
       slow,
     }),
     verify: () => ({

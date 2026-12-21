@@ -19,7 +19,7 @@ that schema, so the two sides cannot silently drift.
 ```jsonc
 {
   "schema_version": "1.0",
-  "camera": "forward",                 // "forward" | "aft"
+  "camera": "forward",                 // configured camera name (default forward / aft)
   "timestamp": "2026-05-29T12:00:00.123Z",
   "frame_seq": 48213,
   "frame_size": { "w": 1280, "h": 720 },  // processed-frame px (bbox/horizon_y space)
@@ -32,19 +32,19 @@ that schema, so the two sides cannot silently drift.
     {
       "track_id": 17,                  // 2-digit display id, 10..99 (recycled); null if untracked
       "stable_id": 4,                  // per-session serial, never recycled; null if untracked
-      "label": "vessel",               // canonical marine label
-      "coco_class": 8,
+      "label": "vessel",               // canonical marine label; depends on the model
+      "coco_class": 8,                 // COCO id; a synthetic id (81+) for non-COCO classes
       "confidence": 0.88,
       "bbox": { "x": 980, "y": 360, "w": 120, "h": 46 },  // px, top-left origin
       "is_person_in_water": false,     // container-side MOB candidate rule
       "geometry": {
-        "relative_bearing_deg": 3.2,   // + starboard / - port, incl. mount offset
+        "relative_bearing_deg": 3.2,   // from the bow, clockwise, incl. mount offset (aft ≈ 135–225)
         "range_m": 412.0,              // null if not estimable
         "range_method": "horizon",     // horizon | known_size | null
         "range_confidence": 0.6        // 0..1; plugin gates georeferencing on this
       },
       "pixel_velocity": { "vx": -2.1, "vy": 0.3 },  // px/frame
-      "first_seen": null,
+      "first_seen": null,              // reserved; currently always null
       "age_frames": 35,
       "coasting": false                // true => box is extrapolated, not freshly detected
     }
@@ -71,9 +71,13 @@ that schema, so the two sides cannot silently drift.
   container omits them, an older plugin ignores them.
 - **`relative_bearing_deg`** already includes the camera's mounting offset
   (forward = 0°, aft = 180°), so the plugin only adds own heading.
-- **`range_method`** lets the plugin treat `horizon` ranges (more reliable) and
-  `known_size` ranges (coarse) differently; `range_confidence` gates whether a
-  target is georeferenced at all (`minRangeConfidence`).
+- **`range_method`** says how the range was found (`horizon` or `known_size`).
+  The plugin does not use it: only `range_confidence` gates whether a target is
+  georeferenced at all (`minRangeConfidence`, 0.3 by default). A `horizon`
+  range scores 1.5 × its depression below the horizon as a fraction of the
+  image height, so it passes that gate only close in (about 10 m on a typical
+  mount); a `known_size` range always scores 0.4. See
+  [geometry.md](geometry.md#range-by-horizon-depression-preferred).
 - **`track_id`** is a compact, human-readable **display** id in the range
   **10–99**, stable while an object is tracked and `null` for untracked
   detections. The backend trackers (ByteTrack / NvDCF) hand out ever-growing
@@ -106,6 +110,10 @@ that schema, so the two sides cannot silently drift.
   coasts) and a coasting box does not, on its own, prove the object is still there.
   The plugin still surfaces it (it keeps a track stable across blinks), but treat
   a long-coasting target with appropriate caution.
-- Labels are canonical marine terms from `app/detector/classmap.py`
-  (`person`, `vessel`, `buoy`, …), independent of the underlying model's class
-  ids — swap in a maritime-trained model without touching the plugin.
+- Labels are canonical marine terms from `app/detector/classmap.py`,
+  independent of the underlying model's class ids, but which ones arrive
+  depends on `detector.model`: COCO gives `person`, `vessel`, …; the default
+  `archipelago` model gives vessels as subtypes (`boat`, `sailboat`, `ship`;
+  others may give `speedboat`, `warship`), never a literal `vessel`. Treat
+  `vessel` and every subtype in `classmap.VESSEL_SUBTYPES` as a vessel, as the
+  plugin (0.2.0 and newer) does.

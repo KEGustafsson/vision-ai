@@ -10,6 +10,11 @@ mode: jetson
 
 detector:
   backend: tensorrt
+  # Stays on coco: this backend runs a TensorRT engine built on the host
+  # (scripts/export_engine.py), which no image can ship. To run the default
+  # archipelago model here, build archipelago.engine from models/archipelago.pt
+  # and set VISION_DETECTOR_MODEL=archipelago with VISION_MODEL_ENGINE=archipelago.engine
+  # (docs/training-archipelago.md).
   model_engine: yolo11n.engine   # dynamic batch 1-2 engine (also kept as yolo11n_b2.engine); a non-empty VISION_MODEL_ENGINE in .env overrides this
   confidence: 0.35
   imgsz: 640
@@ -26,7 +31,7 @@ detector:
   # (offline replay of the real stabilizer over recorded detections). max_coast
   # is frames of persistence at ~12fps (20 ~= 1.7s): higher = fewer flicker gaps
   # (raw aft had 229) but more phantom-box "tail" after a target leaves, which
-  # also feeds CPA. Lower it if stale boxes linger. See memory above.
+  # also feeds CPA. Lower it if stale boxes linger.
   stabilize: true
   stabilize_confirm_frames: 3
   stabilize_max_coast_frames: 20

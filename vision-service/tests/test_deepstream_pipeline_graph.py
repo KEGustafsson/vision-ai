@@ -893,6 +893,7 @@ def test_a_stale_engine_stops_only_the_selected_model(tmp_path):
     err = ds.stale_engine_error(cfg, "yolo11n_ds.onnx archipelago.onnx")
     assert err and "archipelago.onnx_b*.engine" in err  # a removal that failed
     assert "make deepstream/archipelago.onnx readable" in err  # a hash that failed
+    assert "make room in the deepstream volume" in err  # an install that failed
 
 
 def test_every_shipped_pgie_config_names_its_onnx():

@@ -1,0 +1,10 @@
+# sha256 of every deepstream/archipelago.onnx a release has shipped, one per
+# line. When you commit a new model, ADD its hash; never remove one.
+#
+# The DeepStream images merge this into the record of the model they ship
+# (deepstream/.archipelago.onnx.shipped), and the entrypoint treats a volume's
+# archipelago.onnx as an image's, and so replaceable by an update, when its
+# hash is in that record or in the volume's own. So an image recognises any
+# earlier release's model even where the volume could not record it.
+# v12 (YOLO11s, COCO + ABOships-PLUS, 768), first shipped in 0.2.0
+6cd26f4e635736379f009d387353a95c19bda0ec1b4d46a23963e7f06d93f068

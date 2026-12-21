@@ -394,10 +394,25 @@ COPY --from=export /export/yolo11n_ds.onnx ./deepstream-default/yolo11n_ds.onnx
 # in, and drops the old engines, whenever the image changes. The identity is a
 # random value fixed at build time: a cache hit reuses it, which is right,
 # because then nothing above (base image, TensorRT, configs, ONNX) changed.
-RUN cp -R deepstream deepstream-image \
+#
+# The shipped archipelago model goes with a record of its sha256, so a volume
+# Docker fills from deepstream/ knows from the first start that this copy is an
+# image's and an update may replace it (sync_model in
+# scripts/deepstream_entrypoint.sh). Without the record, an update reaching a
+# volume before this image's own first start would keep the copy as the
+# operator's. The record also lists every model an earlier release shipped
+# (deepstream/<model>.released, committed), so an update recognises those too.
+RUN for f in deepstream/archipelago*.onnx; do \
+        [ -e "$f" ] || continue; \
+        { grep -sxE '[0-9a-f]{64}' "$f.released" || true; \
+          sha256sum "$f" | cut -d' ' -f1; } \
+            | sort -u > "deepstream/.$(basename "$f").shipped"; \
+    done \
+    && rm -f deepstream/*.released \
+    && cp -R deepstream deepstream-image \
     && cat /proc/sys/kernel/random/uuid > deepstream-image/.image-id
 
-# Entrypoint: seeds the default COCO ONNX into the (bind-mounted, possibly
+# Entrypoint: seeds the COCO ONNX into the (bind-mounted, possibly
 # empty) deepstream/ dir when it's absent, then execs the CMD — so
 # `docker compose ... up -d --build` works from a clean clone in ONE command,
 # with no hand-placed ONNX. Alternative models (forward-watch /
@@ -406,7 +421,8 @@ RUN cp -R deepstream deepstream-image \
 # image (Dockerfile.deepstream).
 
 # Only ONE detection model runs at a time (detector.model in deepstream.yaml).
-# The COCO model (yolo11n_ds.onnx, above) is the default. To run the alternative
+# The archipelago model (the committed deepstream/archipelago.onnx) is the
+# default; the COCO one (yolo11n_ds.onnx, above) is the fallback. To run the alternative
 # forward-watch marine model instead, fetch its ONNX into deepstream/ BEFORE the
 # build so the `COPY deepstream` above bakes it in:
 #   python3 scripts/download_forward_watch.py

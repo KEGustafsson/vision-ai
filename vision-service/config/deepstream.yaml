@@ -33,8 +33,9 @@ mode: deepstream
 detector:
   backend: deepstream
   # Raw-export engine (see comments above) — NOT the Ultralytics end-to-end engine.
-  # (Cosmetic for the deepstream backend: nvinfer takes its ONNX/engine from the
-  # pgie config, not from here. Kept in sync for clarity.)
+  # (Unused by the deepstream backend: nvinfer takes the selected model's
+  # ONNX/engine from its pgie config, archipelago.onnx by default. These name
+  # the coco files.)
   model_engine: yolo11n_ds.engine
   model_pt: yolo11n.pt
   confidence: 0.35
@@ -106,24 +107,26 @@ detector:
   #                          (boat/buoy/kayak/sailboat/speedboat/vessel/warship),
   #                          uses deepstream/pgie_marine_surveillance.txt +
   #                          marine-surveillance.onnx. NO person -> no man-overboard.
-  #   archipelago         -> COCO + ABOships-PLUS YOLO11n, 5 classes
-  #                          (person/boat/sailboat/ship/buoy), uses
-  #                          deepstream/pgie_archipelago.txt + archipelago.onnx.
-  #                          Keeps man-overboard. Not published: train it with
-  #                          training/train_archipelago.py (docs/training-archipelago.md).
+  #   archipelago         -> THE DEFAULT. COCO + ABOships-PLUS YOLO11s (v12),
+  #                          5 classes (person/boat/sailboat/ship/buoy), uses
+  #                          deepstream/pgie_archipelago.txt + archipelago.onnx,
+  #                          which the images ship. Keeps man-overboard. About
+  #                          3x the GPU of coco; needs Signal K plugin 0.2.0 or
+  #                          newer (older ones drop its vessels). See
+  #                          training/archipelago_models/v12/README.md.
   # For forward-watch, fetch + convert the ONNX (the published file is a stock
   # Ultralytics export the parser can't read — yields ZERO detections raw):
   #   python3 scripts/download_forward_watch.py   # downloads AND converts
   # For marine-surveillance, train on-box (Roboflow only exports the dataset):
   #   python3 training/train_marine_surveillance.py --api-key <KEY> ...
-  # Override with: VISION_DETECTOR_MODEL=forward-watch
-  model: coco
+  # Override with: VISION_DETECTOR_MODEL=coco (or another model above)
+  model: archipelago
   # NVIDIA Optical Flow Accelerator (OFA), via the DeepStream `nvof` element.
   # Off by default in the code (DetectorConfig.optical_flow=False; a fresh
-  # install or any other mode never enables it on its own) — enabled here as
-  # this boat's deployment choice. When on, it adds an nvof element (plus one
-  # in-NVMM colour conversion to NV12) to the batched stream after the
-  # tracker, and reports one robust per-camera global image-motion vector in
+  # install or any other mode never enables it on its own), and off here too
+  # (it cost about 20 ms on the boat); set true to enable. When on, it adds
+  # an nvof element (plus one in-NVMM colour conversion to NV12) to the
+  # batched stream after the tracker, and reports one robust per-camera global image-motion vector in
   # GET /health (optical_flow). It is a MEASUREMENT ONLY — nothing in
   # detection, tracking, geometry, collision logic or the DetectionEvent
   # contract consumes it. Hardware-validated 2026-08-10, see

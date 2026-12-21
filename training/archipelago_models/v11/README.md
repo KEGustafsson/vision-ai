@@ -6,9 +6,10 @@
 > buoys and on LaRS swimmers, and stays available here.
 
 v11 was the first trial that matches or beats both the `coco` model and v1 in
-all 12 measured areas. It replaced v10. Like every archipelago model, it is
-not selected by default: `detector.model` stays `coco` until you set
-`VISION_DETECTOR_MODEL=archipelago`.
+all 12 measured areas. It replaced v10. It is not the archipelago model the
+images ship: they ship v12, which is now the default model on DeepStream and
+in `cpu` mode. To run v11, copy its file in place of v12's, as
+[below](#on-the-boat-xavier-nx-at-640); an image update keeps that copy.
 
 **It is a YOLO11s, about three times the GPU work of `coco` or v10 per frame.**
 On a slower board such as the Xavier NX, run it at 640 with
@@ -102,21 +103,17 @@ v1's 640 values are in `evaluation_test_640_4models.json`.
 
 ## On the boat (Xavier NX, at 640)
 
-Follow [v12's steps](../v12/README.md#on-the-boat-xavier-nx-at-640), with this
-folder's `archipelago_640.onnx` and its checksum above, including the Signal K
-plugin upgrade before and the vessel check after. The model's name in the
-container stays `archipelago.onnx`, so step 2 is:
+Follow [v12's steps](../v12/README.md#on-the-boat-xavier-nx-at-640) with this
+folder's `archipelago_640.onnx`, including the Signal K plugin upgrade before
+and the vessel check after. The file has the same name as v12's, so both of
+v12's blocks run as they are, with one change: in the first block, check the
+file against this folder's checksum,
+`5c9373b89df5ed25f3138e3719defa10a69a8d822d34f6a951f92c5c113b6925`, in place
+of v12's.
 
-```bash
-$C stop vision-service
-$C run --rm --no-deps --entrypoint sh vision-service -c \
-  'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
-$C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
-```
-
-To switch between v11 and v12 later, repeat step 2 with the other file and run
-`$C up -d`. Removing the old engine makes the container build a new one for
-the copied model (this takes minutes).
+To switch between v11 and v12 later, put the other version's
+`archipelago_640.onnx` in the folder and run v12's second block. It removes the old engine, so the container builds a new one for the
+copied model (this takes minutes).
 
 ## The trials that led here
 

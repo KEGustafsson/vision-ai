@@ -35,9 +35,11 @@ axis:
 relative_bearing_deg = (HFOV / 2) * (2 * px / W - 1)
 ```
 
-Positive = starboard (right of centre), negative = port. The camera's mounting
-offset (`bearing_offset_deg`: forward = 0, aft = 180) is added so the value is
-relative to the bow. The plugin then adds own `navigation.headingTrue` to get
+Positive = clockwise (right of the image centre), negative = left: starboard
+on the forward camera, but port on the aft one. The camera's mounting offset
+(`bearing_offset_deg`: forward = 0, aft = 180) is added so the value is
+relative to the bow, clockwise, and not normalised (the aft camera gives about
+135–225°). The plugin then adds own `navigation.headingTrue` to get
 true bearing. Only the true heading is used: never magnetic heading plus
 variation (a compass's installation deviation is unknown to SignalK — on Arabella
 it measured 33°) and never COG. With no true heading there is no true bearing.
@@ -70,21 +72,38 @@ range = h / tan(θ)
 ```
 
 Confidence decreases as the object nears the horizon (θ → 0 is numerically
-noisy). Implemented in `app/geometry/range.py`.
+noisy). Implemented in `app/geometry/range.py`, with two gates and a
+confidence rule that decide how far this method is actually used:
+
+- A waterline less than 1% of the image height below the horizon
+  (`MIN_DEPRESSION_FRAC`), or a range beyond 5 km (`MAX_RANGE_M`), gets no
+  horizon range; known size (below) is tried instead.
+- `range_confidence` = 1.5 × the depression as a fraction of the image height,
+  capped at 0.9.
+
+The plugin georeferences a target (position, CPA, chart target) only when
+`range_confidence` ≥ `minRangeConfidence`, 0.3 by default, which needs the
+waterline a fifth of the frame below the horizon. On a 1280×960 / 90° camera
+2.5 m up, that is about 10 m away: at 50 m the confidence is 0.06, and beyond
+about 190 m the 1% gate hands over to known size (0.4). So with the default
+gate, a horizon-ranged target farther than about 10 m gets no position, no
+CPA and no chart target unless it is matched to an AIS vessel. Its `range_m`
+still drives the dark-target alert, which does not use this gate.
 
 ## Range by known size (fallback)
 
-When the horizon is unavailable (uncalibrated, or hidden by haze/land), distance
+When the horizon is unavailable (uncalibrated, or hidden by haze/land), or the
+horizon method declines a target too close to the horizon (above), distance
 falls back to a pinhole projection: a target of known real-world width that
 appears `pixel_width` pixels wide must be at the range where the camera's focal
 length projects it to that size. It needs no horizon, only the object's assumed
 width (`geometry.known_widths_m`), so it works anywhere — but a wrong width
-assumption scales the range directly, which is why it reports a low fixed
-confidence.
+assumption scales the range directly. It reports a fixed confidence of 0.4,
+which passes the plugin's default gate.
 
 ![Range by known size, a pinhole projection seen from above: rays from the camera through the top and bottom of the object converge at the lens; the object of known real width (metres) projects onto the image plane at distance focal_px as a span of pixel_width. focal_px = (W/2)/tan(HFOV/2), and range = focal_px times real_width_m divided by pixel_width, reported at a low fixed confidence.](images/geometry-range-knownsize.svg)
 
-If the horizon is unavailable but the object's real-world width is known
+If no horizon range was found and the object's real-world width is known
 (`geometry.known_widths_m`):
 
 ```text
@@ -92,7 +111,7 @@ focal_px = (W / 2) / tan(HFOV / 2)
 range    = focal_px * real_width_m / pixel_width
 ```
 
-Coarse (no precise intrinsics), so it reports a low fixed confidence.
+Coarse (no precise intrinsics); the fixed confidence is 0.4.
 
 ## Calibration procedure (on installation)
 
@@ -130,9 +149,10 @@ moves in the image:
 | Sailing heel | 10–25° roll | slope of 0.18–0.47 rows/column — up to ±110–300 px at the frame edges |
 | Loading, tanks, crew position | 0.5–2° | 6–22 px |
 
-A vessel 1 km away sits only ~2 px below the horizon from a 2.5 m mount, so any
+A vessel 200 m away sits only ~9 px below the horizon from a 2.5 m mount (and
+one 1 km away ~2 px, under the 1% gate, so it is ranged by known size), so any
 of these makes horizon-depression range meaningless — or puts the waterline
-*above* the stale row and the target gets no range at all.
+*above* the stale row and the target gets no horizon range at all.
 
 **Where the attitude comes from.** SignalK carries it as
 `navigation.attitude`, an object of radians — `roll` (+ve = list to starboard),

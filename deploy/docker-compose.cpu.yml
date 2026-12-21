@@ -1,7 +1,9 @@
 # Marine Vision-AI: CPU detection (no GPU) from the published image.
 #
-# Real YOLO11n detection on the CPU of an x86_64 or arm64 computer (about 5
-# frames per second). Camera addresses come from .env next to this file:
+# Real YOLO detection on the CPU of an x86_64 or arm64 computer (about 5
+# frames per second with COCO's YOLO11n; the default archipelago model is a
+# YOLO11s, about three times the work). Camera addresses come from .env next
+# to this file:
 #
 #   VISION_CAMERA_FORWARD_URL=rtsp://user:pass@192.168.1.10:554/stream
 #   VISION_CAMERA_AFT_URL=rtsp://user:pass@192.168.1.11:554/stream
@@ -23,10 +25,12 @@ services:
     environment:
       VISION_MODE: cpu
       # Detection model and its weights. Left empty, the calibration YAML
-      # decides (coco/yolo11n.pt unless a mounted config says otherwise); set
-      # both in .env to override it, e.g. archipelago/archipelago.pt with the
-      # archipelago.pt mount below. The image never contains the archipelago
-      # model: you supply it (docs/training-archipelago.md).
+      # decides: archipelago/archipelago.pt (v12, shipped in the image) unless a
+      # mounted config says otherwise. Set both in .env to override it, e.g.
+      # coco/yolo11n.pt for the stock COCO model. Archipelago needs Signal K
+      # plugin 0.2.0 or newer: upgrade the plugin before the container. To run
+      # your own archipelago weights, uncomment the archipelago.pt mount below
+      # (docs/training-archipelago.md).
       VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
       VISION_MODEL_PT: ${VISION_MODEL_PT:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}

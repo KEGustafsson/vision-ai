@@ -22,10 +22,10 @@ channel (the same split described in [architecture.md](architecture.md)).
 | Method & path | Purpose | Success | Errors |
 |---|---|---|---|
 | `GET /health` | Liveness + backend/camera state | `200` `HealthResponse` | — |
-| `GET /config` | Effective settings (RTSP creds redacted) | `200` settings object | — |
+| `GET /config` | Effective settings (camera `url`s redacted; other fields as configured) | `200` settings object | — |
 | `GET /cameras` | Configured camera names | `200` `["forward","aft"]` | — |
 | `GET /events/recent?n=` | Last `n` detection events (`n` 1–1000, default 20) | `200` `DetectionEvent[]` | — |
-| `POST /control` | Change runtime behaviour, no restart | `200` `{ "applied": { … } }` | `404` unknown camera · `409` superseded client |
+| `POST /control` | Change runtime behaviour, no restart | `200` `{ "applied": { … } }` | `404` unknown camera: `confidence`, `max_targets` and `min_target_range_m` are already applied by then, whatever their order in the body; `mode_hint`, `labels` and `enabled` are not · `409` superseded client |
 | `POST /attitude` | Boat pitch/roll for IMU horizon compensation | `200` `{ "ok": true }` | `422` out of range (±π/2 rad) |
 | `GET /ptz` | Names of PTZ-capable cameras | `200` `{ "cameras": [...] }` | — |
 | `POST /ptz/{camera}` | ONVIF pan/tilt/zoom | `200` `{ "ok": true, "action": … }` | `404` no PTZ · `400` bad action · `502` camera unreachable |
@@ -49,7 +49,7 @@ restarting, else `"ok"`.
   "camera_errors": {},             // { "<camera>": "<last error>" } when a feed is failing
   "detection_enabled": true,       // master on/off (see POST /control `enabled`)
   "max_targets": 20,               // active per-frame detection cap
-  "labels": ["person", "vessel", "buoy"],  // active label filter as selected; null => all
+  "labels": ["buoy", "person", "vessel"],  // active label filter, sorted; null => all
   "model": "coco",                 // active detection model
   "model_labels": ["buoy", "person", "vessel"],  // labels this model can produce
   "pipeline_restarts": 0,          // DeepStream auto-restart count (0 on other backends)

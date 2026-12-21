@@ -6,12 +6,15 @@ file (``config/<mode>.yaml``) -> ``VISION_*`` environment variables.
 
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Dict, List, Literal, Optional
 
 import yaml
 from pydantic import BaseModel, Field, model_validator
+
+_log = logging.getLogger("vision")
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / "config"
 
@@ -271,9 +274,12 @@ class DetectorConfig(BaseModel):
     #                            (boat/buoy/kayak/sailboat/speedboat/vessel/warship);
     #                            NO person -> no man-overboard. Train on-box via
     #                            training/train_marine_surveillance.py.
-    #   "archipelago"         -> COCO + ABOships-PLUS YOLO11n, 5 classes
+    #   "archipelago"         -> COCO + ABOships-PLUS YOLO11s (v12), 5 classes
     #                            (person/boat/sailboat/ship/buoy); keeps
-    #                            man-overboard. Train via training/train_archipelago.py.
+    #                            man-overboard. The model config/deepstream.yaml
+    #                            and config/cpu.yaml select, shipped in the images.
+    # "coco" stays the default here because it pairs with model_pt/model_engine's
+    # YOLO11n defaults; the mode YAMLs set the model and its weights together.
     # See app/detector/classmap.py (MODEL_PGIE_CONFIG) for the registry.
     # Constrained to the known registry keys so a typo fails fast at config
     # load instead of silently falling back to the COCO class map and
@@ -391,6 +397,39 @@ def _load_yaml(path: Path) -> dict:
         return yaml.safe_load(fh) or {}
 
 
+# The torch weights the images ship for a model (models/ in the image). Only a
+# model with shipped weights can be paired automatically; see _apply_env.
+_SHIPPED_PT = {"coco": "yolo11n.pt", "archipelago": "archipelago.pt"}
+# Where a weights or engine name that is not a path to a file is looked up.
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
+
+
+def resolve_model_file(name: str) -> str:
+    """The file the detector loads for ``model_pt`` / ``model_engine``: an
+    absolute path or one that exists (from the working directory) as given,
+    anything else from MODELS_DIR."""
+    p = Path(name)
+    if p.is_absolute() or p.exists():
+        return str(p)
+    return str(MODELS_DIR / name)
+
+
+def _shipped_model_for(pt: object) -> Optional[str]:
+    """The model whose shipped weights ``pt`` loads: any reference the detector
+    resolves to that file in MODELS_DIR (``yolo11n.pt``, ``./yolo11n.pt``,
+    ``/opt/vision-service/models/yolo11n.pt``). The file decides, not the name:
+    a ``yolo11n.pt`` of the operator's own in the working directory, which the
+    detector loads instead, is no shipped weights. Neither is anything else, a
+    null YAML value included."""
+    if not isinstance(pt, str) or not pt:
+        return None
+    loads = Path(resolve_model_file(pt)).resolve()
+    for model, weights in _SHIPPED_PT.items():
+        if loads == (MODELS_DIR / weights).resolve():
+            return model
+    return None
+
+
 def _apply_env(raw: dict) -> dict:
     """Overlay VISION_* environment variables onto the raw config dict."""
     env = os.environ
@@ -410,14 +449,44 @@ def _apply_env(raw: dict) -> dict:
     # compose files pass them as `${VAR:-}` so an operator can set them in .env,
     # and an unset .env entry must leave a mounted YAML's detector.model /
     # model_pt / model_engine in force rather than override it with "".
-    if env.get("VISION_MODEL_PT"):
-        det["model_pt"] = env["VISION_MODEL_PT"]
+    # The model and its torch weights are a pair (the torch backend refuses
+    # weights whose classes do not match the model, leaving no detector). When
+    # .env sets only one of them while the YAML still has an image's shipped
+    # pair, the other follows: VISION_DETECTOR_MODEL=coco brings yolo11n.pt, and
+    # VISION_MODEL_PT=yolo11n.pt (or any path to it) brings coco, over cpu.yaml's
+    # archipelago pair just as over an older release's coco one. Weights or a
+    # model the YAML or .env chose otherwise are never touched, and only a
+    # backend that loads the torch weights pairs them (on tensorrt a stray
+    # VISION_MODEL_PT must not move the model off the engine's).
+    model, pt = env.get("VISION_DETECTOR_MODEL"), env.get("VISION_MODEL_PT")
+    was = det.get("model", "coco")
+    shipped_pair = det.get("backend") in ("torch-cpu", "torch-cuda") and (
+        _shipped_model_for(det.get("model_pt", "yolo11n.pt")) == was
+    )
+    if pt:
+        det["model_pt"] = pt
+        pt_model = _shipped_model_for(pt)
+        if not model and shipped_pair and pt_model:
+            det["model"] = pt_model
     if env.get("VISION_MODEL_ENGINE"):
         det["model_engine"] = env["VISION_MODEL_ENGINE"]
     # Model selector (coco | forward-watch | marine-surveillance | archipelago);
     # see DetectorConfig.model.
-    if env.get("VISION_DETECTOR_MODEL"):
-        det["model"] = env["VISION_DETECTOR_MODEL"]
+    if model:
+        if not pt and model != was and model in _SHIPPED_PT and shipped_pair:
+            # Never silent: a file of the operator's own mounted under a
+            # shipped name is replaced too. VISION_MODEL_PT keeps it. The full
+            # path, so a same-named file in the working directory is not what
+            # loads in its place.
+            _log.warning(
+                "VISION_DETECTOR_MODEL=%s: loading %s in place of %s; "
+                "set VISION_MODEL_PT to keep other weights",
+                model,
+                _SHIPPED_PT[model],
+                det.get("model_pt", "yolo11n.pt"),
+            )
+            det["model_pt"] = str(MODELS_DIR / _SHIPPED_PT[model])
+        det["model"] = model
     # Per-camera URL overrides
     cams = {c["name"]: c for c in raw.get("cameras", [])}
     if "VISION_CAMERA_FORWARD_URL" in env and "forward" in cams:

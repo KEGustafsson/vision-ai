@@ -26,17 +26,18 @@ services:
       # Refresh the deepstream volume from the image whenever the image changes.
       VISION_DS_SYNC_FROM_IMAGE: "1"
       # Detection model (detector.model). Left empty, the calibration YAML
-      # decides (coco unless a mounted config says otherwise); set it in .env
-      # to override, e.g. archipelago once you have copied archipelago.onnx into
-      # the deepstream volume. The image never contains archipelago.onnx, so the
-      # refresh above leaves your copy alone (docs/training-archipelago.md).
+      # decides: archipelago (v12, shipped in the image) unless a mounted config
+      # says otherwise. Set it in .env to override, e.g. coco for the stock COCO
+      # model. Needs Signal K plugin 0.2.0 or newer: upgrade the plugin before
+      # the container (docs/training-archipelago.md).
       VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL:?set VISION_CAMERA_FORWARD_URL in .env}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL:?set VISION_CAMERA_AFT_URL in .env}
     volumes:
       # Starts as a copy of the image's deepstream/ (pgie configs, labels, ONNX);
-      # nvinfer writes the built engine beside them. A user-supplied model such
-      # as archipelago.onnx is copied in here by hand.
+      # nvinfer writes the built engine beside them. Your own archipelago.onnx
+      # (your training, or the 640 export on a Xavier) is copied in here by hand;
+      # the refresh above keeps it, replacing only a copy an image shipped.
       - deepstream:/opt/vision-service/deepstream
       # - ./config:/opt/vision-service/config:ro
     ports:

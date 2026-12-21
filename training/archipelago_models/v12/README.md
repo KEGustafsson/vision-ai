@@ -17,8 +17,12 @@ slower board such as the boat's Xavier NX, run it at 640 with
 `archipelago_640.onnx` and the steps [below](#on-the-boat-xavier-nx-at-640).
 Check it keeps up, and confirm it on the water with the
 [onboard verification](../../../docs/onboard-verification.md) runbook. It is
-not selected by default: `detector.model` stays `coco` until you set
-`VISION_DETECTOR_MODEL=archipelago`.
+the default model of the DeepStream backend and the `cpu` mode, and the
+published images ship it (`archipelago.onnx` and `archipelago.pt` below). The
+`jetson` backend stays on `coco` until you build an engine from
+`archipelago.pt`. It needs Signal K plugin 0.2.0 or newer, so upgrade the
+plugin before the container
+([Use it](../../../docs/training-archipelago.md#use-it)).
 
 | File | Where | sha256 |
 |---|---|---|
@@ -124,7 +128,8 @@ scores on that split are not comparable with these.
 | coco/vessel | archipelago v11 | 0.499 | 0.418 | 0.711 | 0.180 | |
 | coco/vessel | **archipelago v12** | **0.534** | **0.454** | **0.771** | **0.220** | |
 
-Against `coco` and v1 it is ahead in all 12 scored areas. Against v11 it is
+Against `coco` and v1 it is ahead, or within 0.01, in all 12 scored areas
+(it trails v1 only on ABOships buoy AP50, 0.723 against 0.729). Against v11 it is
 ahead or level in 10; it is behind on ABOships buoy AP50 and LaRS swimmers.
 
 ### LaRS (new to all the models)
@@ -196,10 +201,17 @@ scores above can be, not what to expect on other days. v13 was not adopted, and 
 
 ## On the boat (Xavier NX, at 640)
 
-The published images never contain the archipelago model: it is copied into the
-deepstream volume by hand, as below. The steps are written for the Xavier NX
-(JetPack 5); on an Orin (JetPack 6, e.g. an Orin Nano Super) use
-`docker-compose.deepstream.yml` instead of `docker-compose.deepstream-xavier.yml`.
+On an Orin (JetPack 6, e.g. an Orin Nano Super), the published image runs the
+768 `archipelago.onnx` out of the box: there is nothing to copy. With two
+cameras it runs at about 6 frames/s per camera, and memory is tight: the first
+start can retry a few times on GPU memory allocation before it settles.
+
+The images ship only the 768 file, which is heavy for a Xavier NX. The steps
+below put `archipelago_640.onnx` in the Xavier's deepstream volume in its
+place (JetPack 5, `docker-compose.deepstream-xavier.yml`). An image update
+keeps that copy: the volume's refresh replaces an `archipelago.onnx` only if
+it is one an image shipped
+([Use it](../../../docs/training-archipelago.md#use-it)).
 
 **First upgrade the Signal K plugin** to 0.2.0 or newer (the release of the
 container or newer). The model reports vessels as `boat`, `sailboat` and
@@ -209,33 +221,42 @@ collision and dark-target alerting, while the video overlay still shows them.
 See [Use it](../../../docs/training-archipelago.md#use-it).
 
 Copy `archipelago_640.onnx` to the folder on the boat that holds
-`docker-compose.deepstream-xavier.yml` and `.env`. Then run:
+`docker-compose.deepstream-xavier.yml` and `.env`. Each step below runs only
+if the one before it worked (`&&`). First, check the file against the
+table above (if `sha256sum` reports `FAILED`, stop: copy it again and do not
+go on to the second block), create the
+container if there is none yet (it is created, not started), and take a
+config folder out of it set to 640 (`detector.imgsz` has no env override; a
+`./config` you already copied out for calibration is used as it is):
 
 ```bash
 C="docker compose -f docker-compose.deepstream-xavier.yml"
-sha256sum archipelago_640.onnx   # must match the table above
+echo "7634cf94f7180d2eed75bc6c3e63371682fa78aafe570e3d9b98bd07d7fd8444  archipelago_640.onnx" |
+  sha256sum -c - &&
+  { [ -n "$($C ps -aq vision-service)" ] || $C create vision-service; } &&
+  { [ -d config ] || $C cp vision-service:/opt/vision-service/config ./config; } &&
+  sed -i -E 's/^(  imgsz:[[:space:]]*)768([[:space:]]*(#.*)?)$/\1640\2/' config/deepstream.yaml &&
+  grep -nE '^  imgsz:[[:space:]]*640([[:space:]]|$)' config/deepstream.yaml   # expect: imgsz: 640
+```
 
-# 1. Run inference at 640. detector.imgsz has no env override, so mount a config folder.
-$C cp vision-service:/opt/vision-service/config ./config
-sed -i 's/^  imgsz: 768$/  imgsz: 640/' config/deepstream.yaml
-grep -n '^  imgsz:' config/deepstream.yaml     # expect: imgsz: 640
-#    In docker-compose.deepstream-xavier.yml, uncomment:
-#      - ./config:/opt/vision-service/config:ro
+In `docker-compose.deepstream-xavier.yml`, uncomment
+`- ./config:/opt/vision-service/config:ro`. Then stop the service (never
+change an ONNX while it runs), remove only the old archipelago engines (named
+`archipelago.onnx_b2_gpu0_fp16.engine`), put the model in the deepstream
+volume as `archipelago.onnx`, make sure archipelago is selected (the default;
+this undoes an earlier `coco`), and start it again:
 
-# 2. Stop the service (never change an ONNX while it runs), then put the model in
-#    the deepstream volume as archipelago.onnx. Remove only the old archipelago
-#    engines: they are named archipelago.onnx_b2_gpu0_fp16.engine.
-$C stop vision-service
-$C run --rm --no-deps --entrypoint sh vision-service -c \
-  'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*'
-$C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
-
-# 3. Select it and start it again.
-grep -q '^VISION_DETECTOR_MODEL=' .env \
-  && sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env \
-  || echo 'VISION_DETECTOR_MODEL=archipelago' >> .env
-$C up -d
-$C logs -f vision-service       # the first start builds the TensorRT engine (minutes)
+```bash
+C="docker compose -f docker-compose.deepstream-xavier.yml"
+$C stop vision-service &&
+  $C run --rm --no-deps --entrypoint sh vision-service -c \
+    'rm -f /opt/vision-service/deepstream/archipelago.onnx_b*.engine' &&
+  $C cp archipelago_640.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx &&
+  { grep -q '^VISION_DETECTOR_MODEL=' .env &&
+      sed -i 's/^VISION_DETECTOR_MODEL=.*/VISION_DETECTOR_MODEL=archipelago/' .env ||
+      echo 'VISION_DETECTOR_MODEL=archipelago' >> .env; } &&
+  VISION_DETECTOR_MODEL=archipelago $C up -d &&
+  $C logs -f vision-service   # the first start builds the TensorRT engine (minutes)
 ```
 
 Once it runs, put a boat in view and find that boat in the plugin's target
@@ -260,8 +281,10 @@ batch. Each batch therefore has about 83 ms.
 
   It prints every camera from `GET /cameras` and counts only the last 5 s of
   wall-clock time, so a camera that has stopped shows `STALE` rather than its
-  old rate or nothing. Each camera should come close to `server.target_fps`
-  (12 here; 6–12/s depending on the setting). Clearly fewer means it is not keeping up.
+  old rate or nothing. Each camera should come close to what `coco` gives on
+  the same board and cameras (about 6/s per camera on the boat's);
+  `server.target_fps` (12) is a cap, not the expected rate. Clearly fewer than
+  `coco` means it is not keeping up.
 - **GPU load:** `tegrastats` shows GPU load as `GR3D_FREQ`. Pinned at ~99% means
   it is not keeping up.
 - **The picture:** on the MJPEG view (`/stream/forward.mjpg`), the overlay
@@ -273,16 +296,23 @@ GPU as `coco`. Its ONNX is in git history at commit `9812f57`
 
 ### Roll back
 
-1. Remove `VISION_DETECTOR_MODEL=archipelago` from `.env`. That goes back to
-   coco.
-2. Re-comment the `./config` mount line, or set `imgsz` back to 768.
-3. Run `$C up -d`.
+1. Set `VISION_DETECTOR_MODEL=coco` in `.env` (in place of the `archipelago`
+   line). Removing the line is not enough: archipelago is the default.
+2. Set `imgsz` back to 768 in `config/deepstream.yaml`, and check it took:
+   `sed -i -E 's/^(  imgsz:[[:space:]]*)640([[:space:]]*(#.*)?)$/\1768\2/' config/deepstream.yaml && grep -nE '^  imgsz:[[:space:]]*768([[:space:]]|$)' config/deepstream.yaml`. Keep the
+   `./config` mount if you have calibrated the cameras in that folder:
+   re-commenting it drops that calibration too.
+3. Run `docker compose -f docker-compose.deepstream-xavier.yml up -d`.
 
-The coco model's 768 engine is still in the volume.
+If the coco model's 768 engine is still in the volume, it starts in seconds;
+otherwise the first start builds it (minutes).
 
 **After an image update:** the container refreshes the volume from the new
-image and removes the old engines. The image contains no `archipelago.onnx`, so
-your copy stays; the first start builds its engine again (minutes).
+image and removes the old engines. The image's `archipelago.onnx` is the 768
+file, but the refresh keeps your 640 copy, since no image shipped it (the log
+says `kept your archipelago.onnx`); the first start builds its engine again
+(minutes). To go back to the image's 768 file, see
+[Use it](../../../docs/training-archipelago.md#use-it).
 
 ## Files here
 

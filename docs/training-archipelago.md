@@ -1,7 +1,7 @@
 # The archipelago model: COCO + ABOships-PLUS
 
 `detector.model: archipelago` is a YOLO detector that keeps everything the
-default COCO model does for this system (people, for man-overboard; boats) and
+stock COCO model does for this system (people, for man-overboard; boats) and
 learns the Finnish archipelago from ABOships-PLUS: power boats, sailboats, ships
 and seamarks, seen from a boat at water level. It has five classes instead of 80.
 
@@ -10,10 +10,12 @@ The model committed in this repository (v12) is a YOLO11s instead, about three
 times the GPU work per frame. Check that the board keeps up before relying on
 it; see [The committed model](#the-committed-model-v12).
 
-It is **not in the published images**: you train it with
-`training/train_archipelago.py` (about half a day to a day on a 6 GB GPU; see
-[What you need](#what-you-need)), or take the committed v12 (or v11) files, and
-copy one file to the boat. It is off until you select it.
+It is **the default model** of the DeepStream backend and the `cpu` mode, and
+the published images ship it (the committed v12 files). The `jetson` backend
+stays on `coco` until you build an archipelago engine on the board. See
+[Use it](#use-it), and upgrade the Signal K plugin before the container. To
+replace it with your own, train one with `training/train_archipelago.py`
+(about half a day to a day on a 6 GB GPU; see [What you need](#what-you-need)).
 
 | Class | Canonical label | What it means to the rest of the system |
 |---|---|---|
@@ -312,27 +314,50 @@ missing people. Then confirm on the water with the
 
 ## Use it
 
-The published images never contain the archipelago model (its weights are kept
-out of the Docker build context): you copy it in. `archipelago.onnx` and
-`archipelago.pt` are your export, or the committed v12 files in
-`vision-service/deepstream/` and `vision-service/models/`.
+The published images ship the committed v12 model: the DeepStream images
+contain `deepstream/archipelago.onnx` (input 768), the cpu and jetson images
+`models/archipelago.pt`. `config/deepstream.yaml` and `config/cpu.yaml` select
+it, so no copy is needed to run it. `config/jetson.yaml` stays on `coco`: that
+backend runs a TensorRT engine built on the board, which no image can ship
+(see **TensorRT** below). The rest of this section replaces the default with
+your own export (or, on a Xavier NX, v12's 640 file), and switches back to
+`coco`.
+
+A local image build bakes in whatever is at
+`vision-service/deepstream/archipelago.onnx` and
+`vision-service/models/archipelago.pt` in the working tree. Never push an image
+built over a privately trained, non-redistributable model (one trained on
+LaRS, for example).
+
+What the default costs: v12 is a YOLO11s, about three times the GPU of `coco`'s
+YOLO11n. On COCO people it finds more (recall 0.766 against 0.653 at confidence
+0.35), with a little lower precision (0.845 against 0.897). On an Orin Nano
+Super (8 GB) with two cameras at 768 it runs at about 6 frames/s per camera,
+and memory is tight: the first start can retry a few times on GPU memory
+allocation before it settles. On a Xavier NX, 768 is heavy: use v12's
+`archipelago_640.onnx` at `detector.imgsz: 640`, as in
+[v12's README](../training/archipelago_models/v12/README.md#on-the-boat-xavier-nx-at-640).
 
 **Upgrade the Signal K plugin first.** Archipelago reports vessels as `boat`,
 `sailboat` and `ship`, not `vessel`. A plugin older than 0.2.0, with its
 default object-type selection (person, vessel, buoy), drops all three before
 collision and dark-target alerting, even though the boxes still show on the
 container's video overlay. Install plugin 0.2.0 or newer, from the same
-release as the container or a newer one, before selecting `archipelago`. A healthy container and a working
-overlay do not prove the switch worked, and neither does
+release as the container or a newer one, **before you update the container**:
+the update switches a DeepStream or cpu install to `archipelago`. A healthy
+container and a working overlay do not prove the switch worked, and neither does
 `vision.<camera>.targetCount` (it counts every target, a buoy too). With a
 boat in view, find that boat in the plugin's target list (the Vision-AI
 webapp, or `GET /plugins/signalk-vision-ai/targets`) before relying on vessel
-alerts. Until both are upgraded, keep `coco` selected.
+alerts. If the plugin cannot be upgraded yet, select `coco` before updating
+the container (see [Switch back](#switch-back-to-coco) below).
 
 **DeepStream** (Orin or Xavier), release images (`deploy/`
 `docker-compose.deepstream.yml` or `docker-compose.deepstream-xavier.yml`).
-Copy the ONNX into the `deepstream` volume and select it in the `.env` next to
-the compose file:
+To run your own ONNX in place of the image's, copy it into the `deepstream`
+volume as `archipelago.onnx`. `archipelago` is already selected; if the `.env`
+next to the compose file sets `VISION_DETECTOR_MODEL` to another model, set it
+to `archipelago` or remove the line.
 
 ```bash
 # create (without starting) the container if there is none yet, e.g. after `down -v`
@@ -340,29 +365,61 @@ docker compose -f docker-compose.deepstream.yml create vision-service
 docker compose -f docker-compose.deepstream.yml stop vision-service  # see below
 docker compose -f docker-compose.deepstream.yml cp \
   archipelago.onnx vision-service:/opt/vision-service/deepstream/archipelago.onnx
-echo "VISION_DETECTOR_MODEL=archipelago" >> .env
 docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 ```
 
-An image update refreshes the volume only with files the image ships, so your
-`archipelago.onnx` stays; its engine is removed and rebuilt on the next start.
+An image update refreshes the volume from the image, but keeps an
+`archipelago.onnx` you copied in. `.archipelago.onnx.shipped` beside it lists
+the sha256 of every `archipelago.onnx` an image has installed there (each
+image brings a record of its own, so a volume Docker fills starts with one), and a
+refresh replaces the volume's copy only if it is missing, identical to the
+image's, or listed there or in the image's record, which lists every model a
+release has shipped (`vision-service/deepstream/archipelago.onnx.released`:
+committing a new model means adding its hash there). Any other file there (your own training, the
+640 export on a Xavier, or a model copied in before the images shipped one)
+stays; its engine is removed and rebuilt from it on the next start. The
+container logs `kept your archipelago.onnx` when it does this. The image's own
+copy is at `/opt/vision-service/deepstream-image/archipelago.onnx` inside the
+container.
+
+To go back to the image's model after copying your own in, remove your
+`archipelago.onnx`, its engine and the volume's `.image-id` while the service
+is stopped, then start it: the start refreshes the volume from the image (and
+rebuilds every engine, minutes). Use your installation's compose file: on a
+Xavier, `docker-compose.deepstream-xavier.yml` (it has its own volume). On a
+Xavier where you set `detector.imgsz` to 640 for the 640 export, first set it
+back to 768 in the mounted `config/deepstream.yaml`, so the start below picks
+it up:
+
+```bash
+C="docker compose -f docker-compose.deepstream.yml"   # or docker-compose.deepstream-xavier.yml
+$C stop vision-service
+$C run --rm --no-deps --entrypoint sh vision-service -c \
+  'cd /opt/vision-service/deepstream && rm -f archipelago.onnx archipelago.onnx_b*.engine .image-id'
+$C up -d
+```
 
 Source build (repository-root `docker-compose.deepstream.yml` or
 `docker-compose.deepstream.xavier.yml`): those bind-mount
-`vision-service/deepstream/`, so the file only has to be there (export with
-`--out vision-service/deepstream/archipelago.onnx`). Stop the service before
-the file is written there, then select it in the repository-root `.env`:
+`vision-service/deepstream/`, which holds the committed v12 `archipelago.onnx`
+in a clone, so the default runs as it is. To run your own, put it over that
+file (export with `--out vision-service/deepstream/archipelago.onnx`). Stop the
+service before the file is written there:
 
 ```bash
 docker compose -f docker-compose.deepstream.yml stop vision-service  # see below
-# export or copy archipelago.onnx into vision-service/deepstream/ now
-echo "VISION_DETECTOR_MODEL=archipelago" >> .env
+# export or copy your archipelago.onnx into vision-service/deepstream/ now
 docker compose -f docker-compose.deepstream.yml up -d   # starts it again
 ```
 
-Replacing an archipelago model that already ran works the same way: stop the
-service, put the new ONNX over the old one, and start it with `up -d` (on a
-release install, `docker compose ... cp` it in as above).
+`git checkout vision-service/deepstream/archipelago.onnx` (with the service
+stopped, as for any replacement) brings back the committed file. Until then, an
+image built from that checkout bakes in your model (see above).
+
+Replacing an archipelago model that already ran (the default one included)
+works the same way: stop the service, put the new ONNX over the old one, and
+start it with `up -d` (on a release install, `docker compose ... cp` it in as
+above).
 **Stop it first; never change an ONNX while the service runs.** At start-up
 the service records which ONNX each engine belongs to, and nvinfer then builds
 the engine from whatever file is there. A file that changes in between (a copy
@@ -389,6 +446,14 @@ other model, but refuses to start that one until the cause is fixed:
 - **`cannot hash <model>.onnx`**: the ONNX is unreadable. Make it readable
   for the container, or copy in a good ONNX again. Removing the engine does
   not help: the engine is checked against the ONNX.
+- **`cannot refresh <model>.onnx from the image`**: after an image update,
+  the image's model could not be copied into the volume (it is full, or not
+  writable for the container; it is copied only while as much again stays
+  free, and `not installing` above it gives the numbers). The volume's older
+  copy does not run in its
+  place. Make room in the volume (for example, remove an ONNX and engines you
+  no longer use) or fix its permissions, then restart: every start tries the
+  copy again.
 - **`cannot remove <engine>`**: an outdated engine could not be deleted.
 - **`cannot record <record>, which still names another <model>.onnx`**: an
   older record could not be replaced. An engine built now would stay tied to
@@ -439,54 +504,122 @@ the container (UID 10001). Where the files are depends on the install:
 The first start builds the TensorRT engine (minutes). Export at the
 `detector.imgsz` the container uses (768 in `config/deepstream.yaml`; for 640,
 as on a Xavier NX, `export --imgsz 640` and set `detector.imgsz: 640` too).
-Instead of `.env` you can set `detector.model: archipelago` in a mounted
-`config/deepstream.yaml`; an unset `VISION_DETECTOR_MODEL` leaves the YAML's
-choice.
+`config/deepstream.yaml` selects `archipelago`; an unset
+`VISION_DETECTOR_MODEL` leaves the YAML's choice. A config folder copied out of
+an older image for calibration still says `detector.model: coco`: set
+`detector.model: archipelago` there, or set it in `.env`.
 
-**TensorRT** (`jetson`): put `archipelago.pt` in the models directory, build
-its engine there, and select both in `.env`. With the release
-`deploy/docker-compose.jetson.yml`, copy it into the `models` volume first (that
-volume is per release, so copy it again after an update); the source build
-bind-mounts `vision-service/models/`, so skip the `cp`:
+**TensorRT** (`jetson`): this backend stays on `coco` by default. To run
+archipelago, build its engine with `export_engine.py --for-config`, then
+select it and its engine in `.env`. `--for-config` builds the engine the
+config selects (its path, `detector.imgsz`, and a batch 1-2 engine when
+`batch_cameras` is on) from the selected model's weights, and prints what it
+builds. The image ships v12's `archipelago.pt`, so the release
+`deploy/docker-compose.jetson.yml`'s `models` volume starts with it, and the
+source build bind-mounts `vision-service/models/`, which holds it in a clone.
+
+Docker fills that volume from the image only when the volume is created. A
+volume an earlier build of the same release created (the withdrawn first
+0.2.0 images did not carry `archipelago.pt`) keeps what it had, and
+`--for-config` refuses a copy that is not the image's. To put the image's own
+in, take it out under another name (so a weights file of yours in this folder
+is left alone; use your release's version):
+`docker pull ghcr.io/kegustafsson/vision-ai:0.2.0-jetson && docker run --rm --entrypoint cat ghcr.io/kegustafsson/vision-ai:0.2.0-jetson /opt/vision-service/models/archipelago.pt > archipelago-image.pt.part && mv archipelago-image.pt.part archipelago-image.pt`
+(the `pull` makes sure it is the release's image, not an older copy of that
+tag on the machine; the file only appears once the copy succeeded), and copy
+it in with the second step below. For weights of your own, copy their file in
+the same way in place of `archipelago-image.pt` (again after each update: the
+volume is per release), and add `--weights models/archipelago.pt` to the
+export, which refuses weights that are not the image's otherwise. Leave out the
+copy step when the volume already holds the file you want; the source build
+needs none.
+
+Each step runs only if the one before it succeeded. A different
+`archipelago.pt` the volume held is kept beside it as
+`models/archipelago.pt.before-<UTC time>` (the copy stops if it cannot be
+kept), in this release's volume; copy it out with
+`$C run --rm --no-deps -T vision-service cat models/<that name> > <that name>`
+to keep it past this release. The export runs with the
+selection passed to it, and `.env` changes only once the engine is built, so a
+refusal or a failed build leaves the running service and `.env` as they were:
 
 ```bash
-docker compose -f docker-compose.jetson.yml create vision-service   # if there is none yet
-docker compose -f docker-compose.jetson.yml cp \
-  archipelago.pt vision-service:/opt/vision-service/models/
-docker compose -f docker-compose.jetson.yml run --rm vision-service \
-  python3 scripts/export_engine.py --weights models/archipelago.pt --imgsz 640 \
-    --out models/archipelago.engine
-printf 'VISION_DETECTOR_MODEL=archipelago\nVISION_MODEL_ENGINE=archipelago.engine\n' >> .env
-docker compose -f docker-compose.jetson.yml up -d
+C="docker compose -f docker-compose.jetson.yml"
+$C pull &&                     # the release's image, not a cached one
+$C run --rm --no-deps -T -e W=archipelago.pt vision-service sh -c 'set -e
+    cat > "models/$W.part"
+    if [ -e "models/$W" ] && ! cmp -s "models/$W.part" "models/$W"; then
+      b="models/$W.before-$(date -u +%Y%m%dT%H%M%SZ)"
+      [ ! -e "$b" ]
+      cp -p "models/$W" "$b"
+      echo "kept the earlier $W as $b"
+    fi
+    mv -f "models/$W.part" "models/$W"' \
+    < archipelago-image.pt &&
+$C run --rm -e VISION_DETECTOR_MODEL=archipelago -e VISION_MODEL_ENGINE=archipelago.engine \
+    vision-service python3 scripts/export_engine.py --for-config &&
+cp -p .env .env.part &&          # a copy that keeps .env's permissions
+{ grep -v -e '^VISION_DETECTOR_MODEL=' -e '^VISION_MODEL_ENGINE=' .env
+  echo 'VISION_DETECTOR_MODEL=archipelago'
+  echo 'VISION_MODEL_ENGINE=archipelago.engine'; } > .env.part &&
+mv .env.part .env &&
+unset VISION_DETECTOR_MODEL VISION_MODEL_ENGINE &&   # .env decides from here on
+$C up -d
 ```
 
-(`--imgsz 640` is `detector.imgsz` in the jetson config; a model trained at 768
-runs fine at 640.) To replace the model later, copy the new `.pt` in, build its
-engine again the same way, and run
-`docker compose -f docker-compose.jetson.yml restart vision-service`: `up -d`
-does not restart a container whose settings did not change.
+The model and its engine go into `.env` together: the new `.env` is written
+beside it and moved over it in one step, so an interruption leaves either the
+old pair or the new one, never archipelago with COCO's engine. The `unset`
+drops a model or engine exported in your shell, which Compose would
+otherwise prefer to `.env`, for this start and the commands after it (remove
+such an export from your shell profile too).
 
-**CPU** (release `deploy/docker-compose.cpu.yml`): put `archipelago.pt` next to
-the compose file. In the compose file, uncomment two lines: `volumes:` and the
+(The jetson config's `detector.imgsz` is 640; a model trained at 768 runs fine
+at 640.) To replace the model later, copy the new `.pt` in as above, build
+with `.env` as it now is, which already selects the model and its engine, and
+restart: `up -d` does not restart a container whose settings did not change.
+The build replaces the engine only once it is complete, so the running
+service keeps working if it fails:
+`$C run --rm vision-service python3 scripts/export_engine.py --for-config --weights models/archipelago.pt && $C restart vision-service`.
+
+**CPU** (release `deploy/docker-compose.cpu.yml`): the image ships
+`models/archipelago.pt` and `config/cpu.yaml` selects it, so the default needs
+nothing. To run your own weights, put `archipelago.pt` next to the compose
+file. In the compose file, uncomment two lines: `volumes:` and the
 `./archipelago.pt` entry under it. Leave the `./config` entry commented unless
 you have copied the config folder out first, as the file's header describes.
-Set `VISION_DETECTOR_MODEL=archipelago` and `VISION_MODEL_PT=archipelago.pt`
-in `.env`, and run `up -d`. After replacing `archipelago.pt` later (the mount
-lines stay as they are), run `up -d --force-recreate vision-service`: the
-mount is of that one file, so the container must be recreated to see a file
-that was replaced rather than edited in place.
+In `.env`, set `VISION_DETECTOR_MODEL=archipelago` and
+`VISION_MODEL_PT=archipelago.pt`: a `coco` / `yolo11n.pt` pair left there from
+switching back to coco would otherwise keep loading `yolo11n.pt` and ignore
+your weights. Removing both lines instead works only when the config in use
+selects archipelago with `archipelago.pt` (the image's does; a `config/cpu.yaml`
+you mounted from an older release selects `coco` and `yolo11n.pt`). Run `up -d`. After replacing `archipelago.pt` later (the mount lines stay as
+they are), run `up -d --force-recreate vision-service`: the mount is of that
+one file, so the container must be recreated to see a file that was replaced
+rather than edited in place.
 
-Switch back by restoring every detector setting you changed for it, wherever
-you changed it; the selector alone is not enough, since COCO decoding needs
-COCO weights (the torch/TensorRT service refuses to start on a mismatched pair):
+### Switch back to coco
 
-- **`.env`**: set `VISION_DETECTOR_MODEL=coco` and remove the
-  `VISION_MODEL_ENGINE` / `VISION_MODEL_PT` lines you added.
-- **A mounted config file**: set `detector.model: coco` and put back the
-  matching settings: `detector.imgsz` in `config/deepstream.yaml`,
-  `detector.model_pt: yolo11n.pt` in `config/cpu.yaml`,
-  `detector.model_engine: yolo11n.engine` in `config/jetson.yaml`. Or remove the
-  mount.
+To run the stock COCO model instead, change the selector and its weights
+together, wherever you set them. In a mounted config file, and for the
+TensorRT engine, the selector alone is not enough, since COCO decoding needs
+COCO weights: on a mismatched pair the torch/TensorRT service starts with no
+detector (`/health` lists `detector unavailable (init failed)` for every
+camera). In `.env` on cpu, `VISION_DETECTOR_MODEL=coco` alone also switches
+the weights, but only while the config in use holds a shipped pair (the
+image's `archipelago` / `archipelago.pt`) and `.env` sets no
+`VISION_MODEL_PT`; with weights of your own, set both as below. Setting both
+is always safe:
+
+- **`.env`**: set `VISION_DETECTOR_MODEL=coco`. On cpu also set
+  `VISION_MODEL_PT=yolo11n.pt`; on jetson remove the `VISION_MODEL_ENGINE`
+  line you added.
+- **A mounted config file**: set `detector.model: coco` and the matching
+  settings: `detector.imgsz: 768` in `config/deepstream.yaml` if you changed
+  it, `detector.model_pt: yolo11n.pt` in `config/cpu.yaml`,
+  `detector.model_engine: yolo11n.engine` in `config/jetson.yaml`. Removing the
+  mount instead goes back to the image's config: `archipelago` on DeepStream and
+  cpu, `coco` on jetson.
 
 Then apply it. After changing `.env` or the compose file's mounts, run
 `docker compose -f <compose-file> up -d`, which recreates the container with
@@ -513,5 +646,6 @@ than falling back to COCO.
   sharing of images, annotations or metadata). A model trained with it stays
   private; it cannot be combined with publishing under the AGPL.
 - **Ultralytics** (the training code and YOLO11 weights) is AGPL-3.0, so the
-  model you train is too. That is why it is not baked into the published
-  images: keep it on your boat, or publish it under the AGPL.
+  model you train is too. The published images carry only the committed v12,
+  published under the AGPL; keep a model of your own on your boat, or publish
+  it under the AGPL.

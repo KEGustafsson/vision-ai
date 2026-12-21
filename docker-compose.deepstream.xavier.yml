@@ -17,9 +17,11 @@
 #
 # Requires the NVIDIA Container Runtime on the Xavier. Camera URLs come from .env
 # (same keys as the other deployments). The first start is slow: nvinfer builds
-# the TensorRT engine from deepstream/yolo11n_ds.onnx into the bind-mounted
-# deepstream/ dir — expect longer than on an Orin, and give the board free RAM
-# for it (the engine then persists, so later starts are fast).
+# the TensorRT engine from the selected model's ONNX (deepstream/archipelago.onnx
+# by default) into the bind-mounted deepstream/ dir — expect longer than on an
+# Orin, and give the board free RAM for it (the engine then persists, so later
+# starts are fast). The default 768 archipelago model is heavy for this board;
+# training/archipelago_models/v12/README.md has the 640 export and its steps.
 services:
   vision-service:
     build:
@@ -48,8 +50,9 @@ services:
     runtime: nvidia
     environment:
       VISION_MODE: deepstream
-      # Detection model (detector.model), e.g. archipelago, from .env. Left
-      # empty, config/deepstream.yaml decides (docs/training-archipelago.md).
+      # Detection model (detector.model), e.g. coco, from .env. Left empty,
+      # config/deepstream.yaml decides: archipelago, the committed v12 model
+      # (docs/training-archipelago.md).
       VISION_DETECTOR_MODEL: ${VISION_DETECTOR_MODEL:-}
       VISION_CAMERA_FORWARD_URL: ${VISION_CAMERA_FORWARD_URL}
       VISION_CAMERA_AFT_URL: ${VISION_CAMERA_AFT_URL}
@@ -69,12 +72,14 @@ services:
       # TensorRT engine. nvinfer writes the built engine into THIS dir
       # (model-engine-file is relative to the pgie config), so mounting it
       # persists the engine across image rebuilds/recreates — avoiding a costly
-      # (and on this board, slow) TRT rebuild. The default COCO ONNX (gitignored,
+      # (and on this board, slow) TRT rebuild. The default archipelago.onnx is
+      # committed, so a clone already holds it here; the COCO ONNX (gitignored,
       # so absent from a fresh clone) is seeded here automatically on first start
-      # by the image's entrypoint, so a from-scratch build needs no hand-placed
-      # model. For an ALTERNATIVE model the host dir must hold its ONNX
-      # (forward-watch / marine-surveillance / archipelago — see
-      # docs/jetson-deepstream.md; the image never contains archipelago.onnx).
+      # by the image's entrypoint. Either way a from-scratch build needs no
+      # hand-placed model. For another model the host dir must hold its ONNX
+      # (forward-watch / marine-surveillance, or your own archipelago.onnx such
+      # as v12's 640 export over the committed one — see
+      # docs/jetson-deepstream.md).
       # NOTE: the committed libnvdsinfer_custom_impl_Yolo.so in this dir is the
       # JetPack 6 build and is NOT what runs here — the pgie configs load the
       # JetPack 5 parser this image compiles, from /opt/vision-service/lib/

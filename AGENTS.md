@@ -34,7 +34,7 @@ keeps the two sides from drifting. Do not edit the generated JSON by hand.
 
 | Component | Path | Stack |
 |-----------|------|-------|
-| Vision service | `vision-service/` | Python 3.11, FastAPI, OpenCV, YOLO11n (DeepStream, production) or Ultralytics YOLO11 (torch/TensorRT) |
+| Vision service | `vision-service/` | Python 3.11, FastAPI, OpenCV, YOLO11s archipelago model (DeepStream, production) or Ultralytics YOLO11 (torch/TensorRT) |
 | SignalK plugin | `signalk-plugin/` | TypeScript, `ws`, `ajv` |
 
 > **Documented exception — Python 3.8 on the JetPack 5 image.** Python 3.11 is
@@ -191,8 +191,9 @@ the container; no pixel/GPU work in the plugin.
   `publisher.ts` / `notifications.ts`.
 - `src/types.ts` mirrors the contract on the TS side; ingest validates against
   the generated JSON schema via `ajv`. Don't hand-edit the schema.
-- Notifications must use the documented `notifications.vision.*` /
-  `notifications.mob` paths and severities (`docs/signalk-paths.md`).
+- Notifications must use the documented `notifications.vision.*`,
+  `notifications.navigation.closestApproach.*` and `notifications.mob` paths
+  and severities (`docs/signalk-paths.md`).
 
 ### Always
 

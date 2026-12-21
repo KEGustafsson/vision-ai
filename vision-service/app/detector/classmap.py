@@ -4,8 +4,9 @@ person-in-water (man-overboard candidate) rule.
 Exactly ONE detection model is active at a time (selected via
 ``detector.model``). Supported models:
 
-  ``"coco"`` — **COCO** (80 classes, the default); YOLO11n on both the
-    torch/tensorrt and DeepStream backends. COCO ids relevant to the marine
+  ``"coco"`` — **COCO** (80 classes); YOLO11n. The default of the jetson
+    (TensorRT) mode; DeepStream and cpu default to archipelago (the mode
+    YAMLs set it). COCO ids relevant to the marine
     domain: 0=person, 8=boat. Class id 80 is an extension we reserve for "buoy".
 
   ``"forward-watch"`` — **forward-watch** (6 marine-specific classes)
@@ -16,9 +17,10 @@ Exactly ONE detection model is active at a time (selected via
     vessel, warship. Trained on-box from the Roboflow dataset; see
     training/train_marine_surveillance.py. NO person class (no man-overboard).
 
-  ``"archipelago"`` — **COCO + ABOships-PLUS YOLO11n** (5 classes)
+  ``"archipelago"`` — **COCO + ABOships-PLUS YOLO11s** (5 classes; v12, the
+    default of DeepStream and cpu)
     0=person, 1=boat, 2=sailboat, 3=ship, 4=buoy. Fine-tuned from the COCO
-    YOLO11n on COCO person/boat images merged with ABOships-PLUS (Finnish
+    YOLO11s on COCO person/boat images merged with ABOships-PLUS (Finnish
     archipelago, CC BY 4.0); see training/train_archipelago.py. Keeps the
     person class, so man-overboard detection works as with ``"coco"``.
 
