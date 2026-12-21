@@ -74,9 +74,9 @@ that schema, so the two sides cannot silently drift.
 - **`range_method`** says how the range was found (`horizon` or `known_size`).
   The plugin does not use it: only `range_confidence` gates whether a target is
   georeferenced at all (`minRangeConfidence`, 0.3 by default). A `horizon`
-  range scores 1.5 × its depression below the horizon as a fraction of the
-  image height, so it passes that gate only close in (about 10 m on a typical
-  mount); a `known_size` range always scores 0.4. See
+  range scores 1 − (expected horizon error ÷ depression angle), capped at 0.9;
+  a `known_size` range, used only when there is no horizon range, always
+  scores 0.4. See
   [geometry.md](geometry.md#range-by-horizon-depression-preferred).
 - **`track_id`** is a compact, human-readable **display** id in the range
   **10–99**, stable while an object is tracked and `null` for untracked

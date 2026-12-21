@@ -72,13 +72,20 @@ def person_in_water(track: RawTrack, horizon: Optional[HorizonLine],
 
 def estimate_range(track: RawTrack, cam: CameraConfig, geo: GeometryConfig,
                    width: int, height: int, horizon_y: Optional[float],
-                   horizon_slope: float = 0.0
+                   horizon_slope: float = 0.0, compensated: bool = False
                    ) -> Tuple[Optional[float], Optional[str], float]:
     """Return (range_m, method, confidence).
 
     ``horizon_y`` is the horizon row at the frame centre column; a non-zero
     ``horizon_slope`` (heel, rows per column) evaluates it at the target's own
     column and measures the depression perpendicular to the tilted horizon.
+    ``compensated`` says IMU attitude was applied to that horizon, which sets
+    the error its confidence assumes (``geometry.horizon_error_compensated_deg``).
+
+    A horizon range is used whenever there is one, however low its confidence;
+    known-size ranging only when there is none. A target's range method then
+    changes only where the horizon method starts or stops applying, not as two
+    scores cross, so its range does not jump between estimators.
     """
     waterline_y = track.y + track.h  # bottom of bbox = waterline contact
     if horizon_y is not None:
@@ -87,8 +94,10 @@ def estimate_range(track: RawTrack, cam: CameraConfig, geo: GeometryConfig,
             hy = horizon_y + horizon_slope * (track.cx - width / 2.0)
             depression_px = (waterline_y - hy) / math.sqrt(1.0 + horizon_slope * horizon_slope)
             object_y = hy + depression_px
+        error_deg = (geo.horizon_error_compensated_deg if compensated
+                     else geo.horizon_error_deg)
         res = range_by_horizon(object_y, hy, cam.height_m,
-                               cam.hfov_deg, width, height)
+                               cam.hfov_deg, width, height, error_deg)
         if res is not None:
             return res[0], "horizon", res[1]
     # Fall back to known-size ranging if we have a width prior for the label.

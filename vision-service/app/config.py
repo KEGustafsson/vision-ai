@@ -77,6 +77,15 @@ class GeometryConfig(BaseModel):
     # calibration, so a plugin or IMU that goes quiet can't freeze a stale tilt
     # into every range. 0 disables compensation in the container entirely.
     attitude_max_age_s: float = 2.0
+    # How far (degrees) the horizon line under a target may be off, which sets a
+    # horizon range's confidence (see app/geometry/range.py): with a calibrated
+    # or auto-detected row alone, and with IMU attitude applied to it. Pitch
+    # the camera sees but nothing compensates is the main error underway. The
+    # compensated default is no smaller: smoothed attitude leaves wave pitch
+    # largely uncompensated, and an auto-detected row may be frames old. Lower
+    # it only for a residual error measured underway.
+    horizon_error_deg: float = Field(default=1.0, gt=0)
+    horizon_error_compensated_deg: float = Field(default=1.0, gt=0)
     # Known real-world widths (metres) per canonical label, for known-size ranging.
     known_widths_m: Dict[str, float] = Field(
         default_factory=lambda: {"person": 0.5, "buoy": 0.8, "vessel": 4.0}

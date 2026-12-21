@@ -400,7 +400,8 @@ class CameraWorker(threading.Thread):
                 continue
             brg = estimate_bearing(tr, self._cam, w)
             rng, method, rconf = estimate_range(
-                tr, self._cam, self._settings.geometry, w, h, horizon_y, horizon_slope)
+                tr, self._cam, self._settings.geometry, w, h, horizon_y, horizon_slope,
+                compensated)
             # Minimum-range gate (own-hull / very-near clutter), applied EARLY so
             # neither the event nor the overlay shows a too-close object. person is
             # exempt (MOB must be seen up close); unknown range is kept. The value
