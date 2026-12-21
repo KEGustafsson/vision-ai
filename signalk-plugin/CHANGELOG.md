@@ -30,16 +30,17 @@ update the plugin before the container.
 
 ### Fixed
 
-- Vision-only vessels (no AIS match) beyond about 10 m now get a position,
-  CPA and collision alarms. The container scored horizon ranges so low that
-  the plugin's georeferencing gate (`minRangeConfidence`, 0.3) dropped all of
-  them past about 10 m. A horizon range now scores 1 − (expected horizon error
-  ÷ depression angle): 1.0° by default, 0.3° with IMU attitude compensation
-  (`geometry.horizon_error_deg` / `horizon_error_compensated_deg`). The
-  container also reports a known-size range wherever it is the more confident
-  one. On a typical 2.5 m mount, horizon ranges now pass the gate out to about
-  85 m (about 190 m with compensation), and known size takes over beyond. The
-  plugin's gate is unchanged. See `docs/geometry.md`.
+- Vision-only vessels (no AIS match) beyond about 10 m can now be
+  georeferenced, and with that get CPA and collision alarms once the plugin
+  has their motion and own speed and course. The container scored horizon
+  ranges so low that the plugin's georeferencing gate (`minRangeConfidence`,
+  0.3) dropped all of them past about 10 m. A horizon range now scores
+  1 − (expected horizon error ÷ depression angle), 1.0° by default with or
+  without IMU attitude compensation (`geometry.horizon_error_deg` /
+  `horizon_error_compensated_deg`). On a typical 2.5 m mount, horizon ranges
+  now pass the gate out to about 100 m. How a range is chosen is unchanged
+  (horizon whenever it applies, known size beyond), and so is the plugin's
+  gate. See `docs/geometry.md`.
 
 ## [0.1.0]
 

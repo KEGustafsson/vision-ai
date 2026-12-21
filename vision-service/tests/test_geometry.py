@@ -114,7 +114,7 @@ def test_range_by_horizon_confidence_independent_of_horizon_row():
     assert abs(a[1] - b[1]) < 1e-9
 
 
-# --- estimate_range: the more confident method wins --------------------------
+# --- estimate_range: horizon whenever it applies, else known size -----------
 
 _W, _H = 1280, 960
 
@@ -146,20 +146,33 @@ def test_close_in_the_horizon_range_wins():
     assert method == "horizon" and rng == pytest.approx(40.0) and conf > 0.4
 
 
-def test_far_out_without_compensation_known_size_takes_over():
-    # 150 m: the horizon range scores below known size's 0.4, so the target is
-    # still ranged (and can be georeferenced) by its width.
+def test_a_valid_horizon_range_is_kept_even_when_known_size_scores_higher():
+    # 150 m: the horizon range scores below known size's 0.4 but still applies,
+    # so it is reported; the method does not flip as the two scores cross.
     geo = GeometryConfig(known_widths_m={"boat": 3.0})
     rng, method, conf = estimate_range(_vessel_at(150.0), _cam(), geo, _W, _H, 300.0)
-    assert method == "known_size" and conf == 0.4 and rng == pytest.approx(150.0)
+    assert method == "horizon" and rng == pytest.approx(150.0) and conf < 0.4
 
 
-def test_with_attitude_compensation_the_horizon_range_holds_further_out():
+def test_beyond_the_horizon_gate_known_size_takes_over():
     geo = GeometryConfig(known_widths_m={"boat": 3.0})
-    rng, method, conf = estimate_range(
-        _vessel_at(150.0), _cam(), geo, _W, _H, 300.0, compensated=True
-    )
-    assert method == "horizon" and rng == pytest.approx(150.0) and conf > 0.4
+    rng, method, conf = estimate_range(_vessel_at(300.0), _cam(), geo, _W, _H, 300.0)
+    assert method == "known_size" and conf == 0.4 and rng == pytest.approx(300.0)
+
+
+def test_compensation_trusts_the_horizon_no_more_by_default():
+    # Smoothed attitude leaves wave pitch largely uncompensated.
+    geo = GeometryConfig(known_widths_m={"boat": 3.0})
+    plain = estimate_range(_vessel_at(80.0), _cam(), geo, _W, _H, 300.0)
+    comp = estimate_range(_vessel_at(80.0), _cam(), geo, _W, _H, 300.0, compensated=True)
+    assert comp == plain
+
+
+def test_a_measured_compensated_error_raises_the_horizon_confidence():
+    geo = GeometryConfig(known_widths_m={"boat": 3.0}, horizon_error_compensated_deg=0.3)
+    plain = estimate_range(_vessel_at(150.0), _cam(), geo, _W, _H, 300.0)
+    comp = estimate_range(_vessel_at(150.0), _cam(), geo, _W, _H, 300.0, compensated=True)
+    assert comp[:2] == plain[:2] and comp[2] > plain[2]
 
 
 def test_with_no_width_prior_the_horizon_range_stands_however_low():

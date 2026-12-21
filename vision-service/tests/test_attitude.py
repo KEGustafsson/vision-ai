@@ -267,14 +267,13 @@ def test_without_attitude_range_and_mob_are_unchanged(label, y):
     assert not comp
     got = estimate_range(t, cam, geo, W, H, line.y_center, line.slope)
     # The uncompensated algorithm, inlined: the level row with the
-    # uncompensated horizon error, and the more confident method (horizon on a
-    # tie).
+    # uncompensated horizon error, and known size only without a horizon range.
     wl = t.y + t.h
     res = range_by_horizon(wl, 300.0, cam.height_m, cam.hfov_deg, W, H, geo.horizon_error_deg)
-    ks = range_by_size(t.w, geo.known_widths_m[label], cam.hfov_deg, W)
-    if res is not None and res[1] >= ks[1]:
+    if res is not None:
         want = (res[0], "horizon", res[1])
     else:
+        ks = range_by_size(t.w, geo.known_widths_m[label], cam.hfov_deg, W)
         want = (ks[0], "known_size", ks[1])
     assert got == want
     assert person_in_water(t, line, 300.0) == is_person_in_water(label, wl, 300.0)

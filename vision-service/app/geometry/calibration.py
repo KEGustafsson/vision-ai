@@ -79,16 +79,15 @@ def estimate_range(track: RawTrack, cam: CameraConfig, geo: GeometryConfig,
     ``horizon_y`` is the horizon row at the frame centre column; a non-zero
     ``horizon_slope`` (heel, rows per column) evaluates it at the target's own
     column and measures the depression perpendicular to the tilted horizon.
-    ``compensated`` says IMU attitude was applied to that horizon, which makes
-    it more trustworthy (``geometry.horizon_error_compensated_deg``).
+    ``compensated`` says IMU attitude was applied to that horizon, which sets
+    the error its confidence assumes (``geometry.horizon_error_compensated_deg``).
 
-    Both methods are tried and the more confident one is reported (horizon on a
-    tie): far out, where a small horizon error swamps the depression, a
-    known-size range is the better estimate, and with it the target can still
-    be georeferenced.
+    A horizon range is used whenever there is one, however low its confidence;
+    known-size ranging only when there is none. A target's range method then
+    changes only where the horizon method starts or stops applying, not as two
+    scores cross, so its range does not jump between estimators.
     """
     waterline_y = track.y + track.h  # bottom of bbox = waterline contact
-    best: Tuple[Optional[float], Optional[str], float] = (None, None, 0.0)
     if horizon_y is not None:
         hy, object_y = horizon_y, waterline_y  # level: exactly the uncompensated path
         if horizon_slope:
@@ -100,11 +99,11 @@ def estimate_range(track: RawTrack, cam: CameraConfig, geo: GeometryConfig,
         res = range_by_horizon(object_y, hy, cam.height_m,
                                cam.hfov_deg, width, height, error_deg)
         if res is not None:
-            best = (res[0], "horizon", res[1])
-    # Known-size ranging, if we have a width prior for the label.
+            return res[0], "horizon", res[1]
+    # Fall back to known-size ranging if we have a width prior for the label.
     real_w = geo.known_widths_m.get(track.label)
     if real_w:
         res = range_by_size(track.w, real_w, cam.hfov_deg, width)
-        if res is not None and (best[0] is None or res[1] > best[2]):
-            best = (res[0], "known_size", res[1])
-    return best
+        if res is not None:
+            return res[0], "known_size", res[1]
+    return None, None, 0.0

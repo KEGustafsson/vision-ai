@@ -84,31 +84,35 @@ confidence rule that decide how far this method is actually used:
   is `geometry.horizon_error_deg` (1.0° by default): a calibrated or
   auto-detected row on a boat whose pitch nothing compensates. With IMU attitude
   compensation applied to the frame (`attitude_compensated`), it is
-  `geometry.horizon_error_compensated_deg` (0.3° by default).
+  `geometry.horizon_error_compensated_deg`, also 1.0° by default: the attitude
+  the plugin sends is smoothed over seconds, so wave pitch stays largely
+  uncompensated, and an auto-detected row can be frames old. Lower it only for
+  a residual error measured underway.
 
-Both methods are tried for every target, and the more confident one is
-reported (horizon on a tie). The plugin georeferences a target (position, CPA,
-chart target) only when `range_confidence` ≥ `minRangeConfidence`, 0.3 by
-default. On a 1280×960 / 90° camera 2.5 m up, with the default errors:
+A horizon range is used whenever the horizon method applies, however low its
+confidence; known size only when it does not (below), so a target's range does
+not switch between methods as their scores cross. The plugin georeferences a
+target (position, chart target) only when `range_confidence` ≥
+`minRangeConfidence`, 0.3 by default, and computes its CPA once it also has the
+target's motion (from two accepted positions) and own speed and course. On a
+1280×960 / 90° camera 2.5 m up, with the default errors:
 
-| | Horizon range used | Beyond that |
+| Range | Method | Georeferenced |
 |---|---|---|
-| No attitude compensation | out to about 85 m (confidence 0.9 close in, 0.65 at 50 m) | known size (0.4), when the label has a width; else horizon, passing the gate out to about 100 m |
-| Attitude compensated | out to about 190 m (the 1% gate) | known size (0.4) |
+| out to about 100 m | horizon (confidence 0.9 close in, 0.65 at 50 m, 0.3 at 100 m) | yes |
+| about 100 to 194 m (the 1% gate) | horizon (confidence below 0.3) | no |
+| beyond | known size (0.4), when the label has a width and its box is wider than one pixel; else none | yes, with a range |
 
-So every vessel with a width prior can be georeferenced at any range the
-detector sees it, by horizon depression close in and by its size farther out.
 The horizon error is the safety-relevant setting: too small, and pitching that
 nothing compensates puts far targets in the wrong place with high confidence.
-Raise it if the boat pitches more than about 1° underway without IMU
-compensation. A target's `range_m` also drives the dark-target alert, which
-does not use the gate.
+Raise it if the boat pitches more than about 1° underway. A target's
+`range_m` also drives the dark-target alert, which does not use the gate.
 
 ## Range by known size (fallback)
 
-When the horizon is unavailable (uncalibrated, or hidden by haze/land), when
-the horizon method declines a target too close to the horizon, or when the
-horizon range is less confident than this one (above), distance comes from a
+When the horizon is unavailable (uncalibrated, or hidden by haze/land), or
+when the horizon method declines a target too close to the horizon, distance
+comes from a
 pinhole projection: a target of known real-world width that
 appears `pixel_width` pixels wide must be at the range where the camera's focal
 length projects it to that size. It needs no horizon, only the object's assumed
